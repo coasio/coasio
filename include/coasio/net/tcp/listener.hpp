@@ -1,6 +1,7 @@
 #ifndef COASIO_NET_TCP_LISTENER_HPP
 #define COASIO_NET_TCP_LISTENER_HPP
 
+#include <asio/bind_allocator.hpp>
 #include <asio/ip/tcp.hpp>
 
 #include "coasio/detail/async_op.hpp"
@@ -44,20 +45,21 @@ public:
       asio::error_code ec_;
       listener &listener_;
       std::optional<socket> socket_;
-      std::shared_ptr<cancel_scope> scope_{};
+      cancel_scope *scope_{nullptr};
       cancel_guard guard_;
-      asio::cancellation_signal sig_{};
+      asio::cancellation_slot slot_{};
 
       explicit listen_awaiter(listener &listener)
           : listener_{listener}, socket_{std::nullopt} {}
 
-      void set_cancel_scope(std::shared_ptr<cancel_scope> s) noexcept {
-        guard_.bind(scope_ = std::move(s));
+      // See coasio::task::promise_type::await_transform(Awaitable &&a)
+      void set_cancel_scope(cancel_scope *s) noexcept {
+        guard_.bind(scope_ = s);
       }
 
       bool await_ready() noexcept {
         if (detail::already_cancelled(scope_)) {
-          ec_ = asio::error::operation_aborted;
+          ec_ = coasio::error::cancelled;
           return true;
         }
         return false;
@@ -66,24 +68,28 @@ public:
       void await_suspend(std::coroutine_handle<> h) noexcept {
         runtime *rt = detail::current_runtime();
         worker *w = detail::current_worker();
-        auto r =
-            guard_.arm([this] { sig_.emit(asio::cancellation_type::all); });
+        assert(rt && "coasio: no current runtime bound to this thread");
+
+        auto r = guard_.arm([] {}, &slot_);
         if (r == cancel_guard::arm_result::already_cancelled) {
           ec_ = asio::error::operation_aborted;
           detail::runtime_schedule_in(rt, w, h);
           return;
         }
 
+        auto alloc =
+            detail::inline_op_allocator{scope_ ? scope_->op_buffer() : nullptr};
         listener_.asio_handle().async_accept(asio::bind_cancellation_slot(
-            sig_.slot(), [this, h, w, rt](const asio::error_code &ec,
-                                          asio::ip::tcp::socket sock) {
-              guard_.disarm();
-              ec_ = ec;
-              if (!ec_) {
-                socket_ = socket{(std::move(sock))};
-              }
-              detail::runtime_schedule_in(rt, w, h);
-            }));
+            slot_, asio::bind_allocator(
+                       alloc, [this, h, w, rt](const asio::error_code &ec,
+                                               asio::ip::tcp::socket sock) {
+                         guard_.disarm();
+                         ec_ = ec;
+                         if (!ec_) {
+                           socket_ = socket{(std::move(sock))};
+                         }
+                         detail::runtime_schedule_in(rt, w, h);
+                       })));
       }
 
       std::expected<socket, std::error_code> await_resume() noexcept {

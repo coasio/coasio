@@ -221,7 +221,7 @@ public:
 
 template <typename T> class receiver {
   std::shared_ptr<detail::state<T>> state_;
-  std::shared_ptr<cancel_scope> scope_;
+  cancel_scope *scope_{nullptr};
 
 public:
   receiver() = default;
@@ -234,7 +234,7 @@ public:
         state_->mark_receiver_dropped();
       }
       state_ = std::move(o.state_);
-      scope_ = std::move(o.scope_);
+      scope_ = o.scope_;
     }
     return *this;
   }
@@ -248,9 +248,7 @@ public:
   }
 
   // See coasio::task::promise_type::await_transform(Awaitable &&a)
-  void set_cancel_scope(std::shared_ptr<cancel_scope> s) noexcept {
-    scope_ = std::move(s);
-  }
+  void set_cancel_scope(cancel_scope *s) noexcept { scope_ = s; }
 
   auto operator co_await() & = delete;
 
@@ -262,12 +260,12 @@ public:
 
     struct awaiter {
       std::shared_ptr<detail::state<T>> state_;
-      std::shared_ptr<cancel_scope> scope_;
+      cancel_scope *scope_{nullptr};
       cancel_guard guard_;
 
       explicit awaiter(std::shared_ptr<detail::state<T>> s,
-                       std::shared_ptr<cancel_scope> c) noexcept
-          : state_(std::move(s)), scope_(std::move(c)) {
+                       cancel_scope *c) noexcept
+          : state_(std::move(s)), scope_(c) {
         guard_.bind(scope_);
       }
 
@@ -323,7 +321,7 @@ public:
 
 template <> class receiver<void> {
   std::shared_ptr<detail::state<void>> state_;
-  std::shared_ptr<cancel_scope> scope_;
+  cancel_scope *scope_{nullptr};
 
 public:
   receiver() = default;
@@ -336,7 +334,7 @@ public:
         state_->mark_receiver_dropped();
       }
       state_ = std::move(o.state_);
-      scope_ = std::move(o.scope_);
+      scope_ = std::exchange(o.scope_, nullptr);
     }
     return *this;
   }
@@ -350,9 +348,7 @@ public:
   }
 
   // See coasio::task::promise_type::await_transform(Awaitable &&a)
-  void set_cancel_scope(std::shared_ptr<cancel_scope> s) noexcept {
-    scope_ = std::move(s);
-  }
+  void set_cancel_scope(cancel_scope *s) noexcept { scope_ = s; }
 
   auto operator co_await() & = delete;
 
@@ -364,12 +360,12 @@ public:
 
     struct awaiter {
       std::shared_ptr<detail::state<void>> state_;
-      std::shared_ptr<cancel_scope> scope_;
+      cancel_scope *scope_{nullptr};
       cancel_guard guard_;
 
       explicit awaiter(std::shared_ptr<detail::state<void>> s,
-                       std::shared_ptr<cancel_scope> c) noexcept
-          : state_(std::move(s)), scope_(std::move(c)) {
+                       cancel_scope *c) noexcept
+          : state_(std::move(s)), scope_(c) {
         guard_.bind(scope_);
       }
 
@@ -415,7 +411,7 @@ public:
       }
     };
 
-    return awaiter{std::exchange(state_, nullptr), std::move(scope_)};
+    return awaiter{std::exchange(state_, nullptr), scope_};
   }
 
   [[nodiscard]] bool is_closed() const {

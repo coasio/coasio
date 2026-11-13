@@ -7,7 +7,6 @@
 #include <coroutine>
 #include <expected>
 #include <future>
-#include <iostream>
 #include <mutex>
 #include <queue>
 #include <ranges>
@@ -30,6 +29,7 @@ class worker {
   constexpr static size_t max_local_tasks_ = 256;
   constexpr static size_t global_poll_interval_ = 60;
   runtime *rt_;
+  size_t id_ = 0;
   std::array<std::coroutine_handle<>, max_local_tasks_> local_queue_;
   size_t local_queue_head_ = 0;
   size_t local_queue_tail_ = 0;
@@ -138,7 +138,9 @@ class worker {
   void park();
 
 public:
-  explicit worker(runtime *runtime) : rt_(runtime) {}
+  explicit worker(runtime *runtime, const size_t id) : rt_(runtime), id_(id) {}
+
+  size_t id() const noexcept { return id_; }
 
   void run();
 
@@ -198,7 +200,6 @@ class runtime {
     task.set_owning_scope(scope);
     task.handle().promise().result_sender_ = std::move(tx);
     task.handle().promise().owner_rt_ = this;
-    task.handle().promise().scope_raw_ = scope.get();
 
     auto handle = task.detach();
     register_root(
@@ -433,7 +434,7 @@ inline void runtime_schedule_in(runtime *rt, worker *w,
   rt->schedule_in(w, h);
 }
 
-inline void runtime_unregister_root(runtime *rt, detail::root_node *n) {
+inline void runtime_unregister_root(runtime *rt, root_node *n) {
   rt->unregister_root(n);
 }
 } // namespace detail
@@ -471,6 +472,6 @@ private:
   std::shared_ptr<cancel_scope> scope_;
   sync::oneshot::receiver<detail::root_outcome<T>> rx_;
 };
-}; // namespace coasio
+} // namespace coasio
 
 #endif // !COASIO_RUNTIME_HPP

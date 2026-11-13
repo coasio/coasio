@@ -6,12 +6,15 @@
 #include <expected>
 
 #include <asio/basic_waitable_timer.hpp>
+#include <asio/bind_allocator.hpp>
+#include <asio/bind_cancellation_slot.hpp>
 #include <asio/error_code.hpp>
 #include <asio/steady_timer.hpp>
 
 #include "cancel_scope.hpp"
 #include "detail/async_op.hpp"
 #include "detail/fwd.hpp"
+#include "detail/inline_op_allocator.hpp"
 
 namespace coasio::time {
 template <typename Clock = std::chrono::steady_clock> class timer {
@@ -79,17 +82,17 @@ inline auto sleep(const std::chrono::milliseconds ms) {
   struct sleep_awaiter {
     std::error_code ec_;
     std::chrono::milliseconds duration_;
-    std::shared_ptr<cancel_scope> scope_;
+    cancel_scope *scope_{nullptr};
     cancel_guard guard_;
-    asio::cancellation_signal sig_;
+    asio::cancellation_slot slot_{};
     std::unique_ptr<asio::steady_timer> timer_;
 
     explicit sleep_awaiter(const std::chrono::milliseconds duration)
         : duration_(duration) {}
 
     // See coasio::task::promise_type::await_transform(Awaitable &&a)
-    void set_cancel_scope(std::shared_ptr<cancel_scope> scope) noexcept {
-      guard_.bind(scope_ = std::move(scope));
+    void set_cancel_scope(cancel_scope *scope) noexcept {
+      guard_.bind(scope_ = scope);
     }
 
     bool await_ready() noexcept {
@@ -107,21 +110,24 @@ inline auto sleep(const std::chrono::milliseconds ms) {
       worker *w = detail::current_worker();
       assert(rt && "coasio: no current runtime bound to this thread");
 
-      auto r = guard_.arm([this] { sig_.emit(asio::cancellation_type::all); });
+      auto r = guard_.arm([] {}, &slot_);
       if (r == cancel_guard::arm_result::already_cancelled) {
         ec_ = coasio::error::cancelled;
         detail::runtime_schedule_in(rt, w, h);
         return;
       }
 
+      auto alloc =
+          detail::inline_op_allocator{scope_ ? scope_->op_buffer() : nullptr};
       timer_ = std::make_unique<asio::steady_timer>(
           detail::get_current_io_context(), duration_);
       timer_->async_wait(asio::bind_cancellation_slot(
-          sig_.slot(), [this, h, w, rt](const asio::error_code &ec) {
-            guard_.disarm();
-            ec_ = ec;
-            detail::runtime_schedule_in(rt, w, h);
-          }));
+          slot_, asio::bind_allocator(
+                     alloc, [this, h, w, rt](const asio::error_code &ec) {
+                       guard_.disarm();
+                       ec_ = ec;
+                       detail::runtime_schedule_in(rt, w, h);
+                     })));
     }
 
     std::expected<void, std::error_code> await_resume() noexcept {
