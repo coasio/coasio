@@ -7,7 +7,7 @@
 namespace coasio::detail {
 
 struct inline_op_buffer {
-  alignas(std::max_align_t) std::byte data[512];
+  alignas(std::max_align_t) std::byte data[256];
   std::atomic<bool> in_use{false};
 };
 

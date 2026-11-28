@@ -160,7 +160,8 @@ cancel_guard::arm_result cancel_guard::arm(F &&f,
   return arm_result::armed;
 }
 
-inline cancel_guard::arm_result cancel_guard::arm_slot_only(asio::cancellation_slot *out_slot) {
+inline cancel_guard::arm_result
+cancel_guard::arm_slot_only(asio::cancellation_slot *out_slot) {
   assert(state_.load(std::memory_order_relaxed) == state::idle);
   if (!scope_) {
     state_.store(state::armed);
@@ -200,13 +201,13 @@ inline bool cancel_guard::disarm() noexcept {
 }
 
 namespace detail {
-inline bool
-already_cancelled(const std::shared_ptr<cancel_scope> &scope) noexcept {
+inline bool already_cancelled(const cancel_scope *scope) noexcept {
   return scope && scope->cancelled();
 }
 
-inline bool already_cancelled(const cancel_scope *scope) noexcept {
-  return scope && scope->cancelled();
+inline bool
+already_cancelled(const std::shared_ptr<cancel_scope> &scope) noexcept {
+  return already_cancelled(scope.get());
 }
 } // namespace detail
 } // namespace coasio
