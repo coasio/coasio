@@ -74,7 +74,7 @@ public:
     worker *w = current_worker();
     assert(rt && "coasio: no current runtime bound to this thread");
 
-    auto r = guard_.arm([] {}, &slot_);
+    auto r = guard_.arm_slot_only(&slot_);
     if (r == cancel_guard::arm_result::already_cancelled) {
       ec_ = coasio::error::cancelled;
       runtime_schedule_in(rt, w, h);

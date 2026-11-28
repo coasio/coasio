@@ -59,6 +59,8 @@ public:
   template <class F>
   arm_result arm(F &&f, asio::cancellation_slot *out_slot = nullptr);
 
+  arm_result arm_slot_only(asio::cancellation_slot *out_slot);
+
   // true => was still armed; callback will never run.
   // false => never armed, already disarmed, or it fired (and has fully
   //          finished by the time this returns, since we take the same mutex).
@@ -102,8 +104,8 @@ public:
       unlink_locked(g);
       sig_.emit(asio::cancellation_type::all);
       g->state_.store(cancel_guard::state::fired, std::memory_order_release);
-      auto cb = std::move(g->cb_);
-      cb();
+      if (auto cb = std::move(g->cb_))
+        cb();
     }
   }
 
@@ -150,6 +152,24 @@ cancel_guard::arm_result cancel_guard::arm(F &&f,
     return arm_result::already_cancelled;
   }
   cb_ = std::forward<F>(f);
+  if (out_slot) {
+    *out_slot = scope_->sig_.slot();
+  }
+  scope_->link_locked(this);
+  state_.store(state::armed, std::memory_order_release);
+  return arm_result::armed;
+}
+
+inline cancel_guard::arm_result cancel_guard::arm_slot_only(asio::cancellation_slot *out_slot) {
+  assert(state_.load(std::memory_order_relaxed) == state::idle);
+  if (!scope_) {
+    state_.store(state::armed);
+    return arm_result::armed;
+  }
+  std::lock_guard lk(scope_->mtx_);
+  if (scope_->cancelled_.load(std::memory_order_relaxed)) {
+    return arm_result::already_cancelled;
+  }
   if (out_slot) {
     *out_slot = scope_->sig_.slot();
   }
