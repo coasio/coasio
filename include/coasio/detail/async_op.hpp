@@ -16,17 +16,17 @@
 #include <cassert>
 #include <coroutine>
 #include <expected>
-#include <memory>
 #include <system_error>
 #include <type_traits>
 #include <utility>
 
+#include <asio/bind_allocator.hpp>
 #include <asio/bind_cancellation_slot.hpp>
-#include <asio/cancellation_signal.hpp>
 
 #include "coasio/cancel_scope.hpp"
 #include "coasio/error.hpp"
 #include "fwd.hpp"
+#include "inline_op_allocator.hpp"
 
 namespace coasio::detail {
 template <typename T> struct result_storage {
@@ -38,9 +38,9 @@ template <> struct result_storage<void> {};
 template <typename Result, typename Initiator> class asio_awaitable {
   Initiator init_;
   std::error_code ec_{};
-  std::shared_ptr<cancel_scope> scope_;
+  cancel_scope *scope_{nullptr};
   cancel_guard guard_;
-  asio::cancellation_signal sig_;
+  asio::cancellation_slot slot_{};
   NO_UNIQUE_ADDRESS result_storage<Result> store_{};
 
 public:
@@ -57,8 +57,8 @@ public:
   asio_awaitable &operator=(const asio_awaitable &) = delete;
 
   // See coasio::task::promise_type::await_transform(Awaitable &&a)
-  void set_cancel_scope(std::shared_ptr<cancel_scope> scope) noexcept {
-    guard_.bind(scope_ = std::move(scope));
+  void set_cancel_scope(cancel_scope *scope) noexcept {
+    guard_.bind(scope_ = scope);
   }
 
   bool await_ready() noexcept {
@@ -74,16 +74,18 @@ public:
     worker *w = current_worker();
     assert(rt && "coasio: no current runtime bound to this thread");
 
-    auto r = guard_.arm([this] { sig_.emit(asio::cancellation_type::all); });
+    auto r = guard_.arm_slot_only(&slot_);
     if (r == cancel_guard::arm_result::already_cancelled) {
       ec_ = coasio::error::cancelled;
       runtime_schedule_in(rt, w, h);
       return;
     }
 
+    auto alloc = inline_op_allocator{scope_ ? scope_->op_buffer() : nullptr};
     init_(asio::bind_cancellation_slot(
-        sig_.slot(), [this, h, w, rt]<typename... Args>(
-                         const std::error_code &ec, Args &&...result) noexcept {
+        slot_, asio::bind_allocator(alloc, [this, h, w, rt]<typename... Args>(
+                                               const std::error_code &ec,
+                                               Args &&...result) noexcept {
           guard_.disarm();
           ec_ = ec;
           if constexpr (!std::is_void_v<Result>) {
@@ -95,7 +97,7 @@ public:
             }
           }
           runtime_schedule_in(rt, w, h);
-        }));
+        })));
   }
 
   [[nodiscard]] std::expected<Result, std::error_code> await_resume() noexcept {
@@ -118,6 +120,6 @@ template <typename Result = void, typename Initiator>
   return asio_awaitable<Result, std::decay_t<Initiator>>{
       std::forward<Initiator>(init)};
 }
-}; // namespace coasio::detail
+} // namespace coasio::detail
 
 #endif // !COASIO_DETAIL_ASYNC_OP_HPP

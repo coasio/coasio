@@ -8,7 +8,12 @@
 #include <mutex>
 #include <utility>
 
+#include <asio/cancellation_signal.hpp>
+
+#include "detail/inline_op_allocator.hpp"
+
 namespace coasio {
+
 class cancel_scope;
 
 class cancel_guard {
@@ -17,8 +22,7 @@ public:
   enum class arm_result : std::uint8_t { armed, already_cancelled };
 
   cancel_guard() = default;
-  explicit cancel_guard(std::shared_ptr<cancel_scope> s) noexcept
-      : scope_(std::move(s)) {}
+  explicit cancel_guard(cancel_scope *s) noexcept : scope_(s) {}
 
   cancel_guard(const cancel_guard &) = delete;
   cancel_guard &operator=(const cancel_guard &) = delete;
@@ -26,7 +30,7 @@ public:
   cancel_guard(cancel_guard &&o) noexcept {
     assert(o.state_.load(std::memory_order_relaxed) != state::armed &&
            "Cannot move an armed cancel_guard");
-    scope_ = std::move(o.scope_);
+    scope_ = std::exchange(o.scope_, nullptr);
     state_.store(o.state_.load(std::memory_order_relaxed),
                  std::memory_order_relaxed);
   }
@@ -35,7 +39,7 @@ public:
       disarm();
       assert(o.state_.load(std::memory_order_relaxed) != state::armed &&
              "Cannot move an armed cancel_guard");
-      scope_ = std::move(o.scope_);
+      scope_ = std::exchange(o.scope_, nullptr);
       state_.store(o.state_.load(std::memory_order_relaxed),
                    std::memory_order_relaxed);
     }
@@ -44,15 +48,18 @@ public:
 
   ~cancel_guard() { disarm(); }
 
-  void bind(std::shared_ptr<cancel_scope> s) noexcept {
+  void bind(cancel_scope *s) noexcept {
     assert(state_.load(std::memory_order_relaxed) != state::armed);
-    scope_ = std::move(s);
+    scope_ = s;
   }
 
   // f: void(). Runs under the scope mutex on the cancelling thread.
   // It must not call arm, disarm or cancel, and must not block. Take the
   // primitive's own lock, flip its state, and schedule a resume.
-  template <class F> arm_result arm(F &&f);
+  template <class F>
+  arm_result arm(F &&f, asio::cancellation_slot *out_slot = nullptr);
+
+  arm_result arm_slot_only(asio::cancellation_slot *out_slot);
 
   // true => was still armed; callback will never run.
   // false => never armed, already disarmed, or it fired (and has fully
@@ -67,7 +74,7 @@ public:
 
 private:
   friend class cancel_scope;
-  std::shared_ptr<cancel_scope> scope_;
+  cancel_scope *scope_{nullptr};
   std::move_only_function<void()> cb_;
   cancel_guard *prev_ = nullptr, *next_ = nullptr;
   std::atomic<state> state_{state::idle};
@@ -95,11 +102,14 @@ public:
     while (head_) {
       cancel_guard *g = head_;
       unlink_locked(g);
+      sig_.emit(asio::cancellation_type::all);
       g->state_.store(cancel_guard::state::fired, std::memory_order_release);
-      auto cb = std::move(g->cb_);
-      cb();
+      if (auto cb = std::move(g->cb_))
+        cb();
     }
   }
+
+  detail::inline_op_buffer *op_buffer() noexcept { return &op_buf_; }
 
 private:
   friend class cancel_guard;
@@ -122,12 +132,16 @@ private:
     g->prev_ = g->next_ = nullptr;
   }
 
+  detail::inline_op_buffer op_buf_;
   std::mutex mtx_;
+  asio::cancellation_signal sig_;
   std::atomic<bool> cancelled_{false};
   cancel_guard *head_{nullptr};
 };
 
-template <class F> cancel_guard::arm_result cancel_guard::arm(F &&f) {
+template <class F>
+cancel_guard::arm_result cancel_guard::arm(F &&f,
+                                           asio::cancellation_slot *out_slot) {
   assert(state_.load(std::memory_order_relaxed) == state::idle);
   if (!scope_) {
     state_.store(state::armed);
@@ -138,6 +152,28 @@ template <class F> cancel_guard::arm_result cancel_guard::arm(F &&f) {
     return arm_result::already_cancelled;
   }
   cb_ = std::forward<F>(f);
+  if (out_slot) {
+    *out_slot = scope_->sig_.slot();
+  }
+  scope_->link_locked(this);
+  state_.store(state::armed, std::memory_order_release);
+  return arm_result::armed;
+}
+
+inline cancel_guard::arm_result
+cancel_guard::arm_slot_only(asio::cancellation_slot *out_slot) {
+  assert(state_.load(std::memory_order_relaxed) == state::idle);
+  if (!scope_) {
+    state_.store(state::armed);
+    return arm_result::armed;
+  }
+  std::lock_guard lk(scope_->mtx_);
+  if (scope_->cancelled_.load(std::memory_order_relaxed)) {
+    return arm_result::already_cancelled;
+  }
+  if (out_slot) {
+    *out_slot = scope_->sig_.slot();
+  }
   scope_->link_locked(this);
   state_.store(state::armed, std::memory_order_release);
   return arm_result::armed;
@@ -146,6 +182,11 @@ template <class F> cancel_guard::arm_result cancel_guard::arm(F &&f) {
 inline bool cancel_guard::disarm() noexcept {
   if (!scope_) {
     return state_.exchange(state::disarmed) == state::armed;
+  }
+
+  auto s = state_.load(std::memory_order_acquire);
+  if (s == state::idle || s == state::disarmed) {
+    return false;
   }
 
   std::lock_guard lk(scope_->mtx_);
@@ -160,9 +201,13 @@ inline bool cancel_guard::disarm() noexcept {
 }
 
 namespace detail {
+inline bool already_cancelled(const cancel_scope *scope) noexcept {
+  return scope && scope->cancelled();
+}
+
 inline bool
 already_cancelled(const std::shared_ptr<cancel_scope> &scope) noexcept {
-  return scope && scope->cancelled();
+  return already_cancelled(scope.get());
 }
 } // namespace detail
 } // namespace coasio
