@@ -32,6 +32,8 @@ concept async_stream = async_read_stream<S> && async_write_stream<S>;
 template <typename B>
 concept dynamic_buffer = requires(B &b, const B &cb, std::size_t n) {
   { cb.readable_span() } noexcept -> std::same_as<std::span<const std::byte>>;
+  { cb.readable_bytes() } noexcept -> std::same_as<std::size_t>;
+  { cb.empty() } noexcept -> std::same_as<bool>;
   { b.writable_span(n) } -> std::same_as<std::span<std::byte>>;
   { b.commit(n) } noexcept;
   { b.advance(n) } noexcept;

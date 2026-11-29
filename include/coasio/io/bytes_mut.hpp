@@ -2,8 +2,10 @@
 #define COASIO_IO_BUFFER_MUT_HPP
 
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "coasio/io/concepts.hpp"
@@ -12,8 +14,8 @@ namespace coasio::io {
 
 class bytes_mut {
 public:
-  explicit bytes_mut(const std::size_t initial_capacity = 4096)
-      : storage_{initial_capacity} {}
+  explicit bytes_mut(const size_t initial_capacity = 4096)
+      : storage_(initial_capacity) {}
   ~bytes_mut() = default;
 
   bytes_mut(bytes_mut &&o) noexcept
@@ -37,37 +39,34 @@ public:
     return {storage_.data() + read_idx_, write_idx_ - read_idx_};
   }
 
-  [[nodiscard]] std::size_t readable_bytes() const noexcept {
+  [[nodiscard]] size_t readable_bytes() const noexcept {
     return write_idx_ - read_idx_;
   }
 
-  [[nodiscard]] std::size_t capacity() const noexcept {
-    return storage_.size();
-  }
+  [[nodiscard]] size_t capacity() const noexcept { return storage_.size(); }
 
   [[nodiscard]] bool empty() const noexcept { return read_idx_ == write_idx_; }
 
-  [[nodiscard]] std::span<std::byte>
-  writable_span(const std::size_t min_bytes = 0) {
+  [[nodiscard]] std::span<std::byte> writable_span(const size_t min_bytes = 0) {
     if (min_bytes > storage_.size() - write_idx_) {
       storage_.resize(write_idx_ + min_bytes);
     }
     return {storage_.data() + write_idx_, storage_.size() - write_idx_};
   }
 
-  void commit(const std::size_t bytes_written) noexcept {
+  void commit(const size_t bytes_written) noexcept {
     write_idx_ += bytes_written;
   }
 
-  void advance(const std::size_t bytes_consumed) noexcept {
+  void advance(const size_t bytes_consumed) noexcept {
     read_idx_ += bytes_consumed;
     if (read_idx_ == write_idx_) {
       clear();
     } else if (read_idx_ >= storage_.size() / 2) {
-      std::memcpy(storage_.data(), storage_.data() + read_idx_,
-                  write_idx_ - read_idx_);
-      write_idx_ -= read_idx_;
+      const std::size_t unread = write_idx_ - read_idx_;
+      std::memmove(storage_.data(), storage_.data() + read_idx_, unread);
       read_idx_ = 0;
+      write_idx_ = unread;
     }
   }
 
@@ -76,8 +75,11 @@ public:
     write_idx_ = 0;
   }
 
-  void reserve(const std::size_t additional) {
-    storage_.resize(storage_.size() + additional);
+  void reserve(const size_t additional) {
+    if (const size_t required = write_idx_ + additional;
+        required > storage_.size()) {
+      storage_.resize(required);
+    }
   }
 
 private:
