@@ -11,6 +11,8 @@ class runtime;
 
 namespace detail {
 // declared in runtime.hpp
+void set_current_runtime(runtime *) noexcept;
+
 runtime *current_runtime() noexcept;
 
 worker *current_worker() noexcept;
