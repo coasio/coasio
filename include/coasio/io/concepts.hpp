@@ -94,7 +94,7 @@ concept codec =
     };
 
 template <typename F>
-concept framed = requires(F &f) {
+concept framed_io = requires(F &f) {
   typename F::codec_type;
   typename F::buffer_type;
 
