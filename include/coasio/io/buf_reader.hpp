@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "bytes_mut.hpp"
+#include "coasio/detail/byte_like.hpp"
 #include "coasio/io/concepts.hpp"
 
 namespace coasio::io {
@@ -35,6 +36,15 @@ public:
 
   buf_reader(buf_reader &&) = default;
   buf_reader &operator=(buf_reader &&) = default;
+
+  template <std::ranges::contiguous_range R>
+    requires coasio::detail::byte_like<std::ranges::range_reference_t<R>> &&
+             (!std::is_const_v<
+                 std::remove_reference_t<std::ranges::range_reference_t<R>>>)
+  auto read_some(R &&buffer) {
+    return read_some(std::as_writable_bytes(
+        std::span{std::ranges::data(buffer), std::ranges::size(buffer)}));
+  }
 
   task<io_result<size_t>> read_some(std::span<std::byte> out) {
     if (out.empty())

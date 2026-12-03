@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "bytes_mut.hpp"
+#include "coasio/detail/byte_like.hpp"
 #include "coasio/io/concepts.hpp"
 
 namespace coasio::io {
@@ -36,6 +37,13 @@ public:
   buf_writer(buf_writer &&) = default;
   buf_writer &operator=(buf_writer &&) = default;
 
+  template <std::ranges::contiguous_range R>
+    requires coasio::detail::byte_like<std::ranges::range_reference_t<R>>
+  auto write_some(const R &buffer) {
+    return write_some(std::as_bytes(
+        std::span{std::ranges::data(buffer), std::ranges::size(buffer)}));
+  }
+
   task<io_result<size_t>> write_some(std::span<const std::byte> in) {
     if (buffer_.readable_bytes() + in.size() > buffer_.capacity()) {
       if (auto r = co_await flush(); !r)
@@ -49,6 +57,13 @@ public:
     std::ranges::copy_n(in.begin(), in.size(), view.begin());
     buffer_.commit(in.size());
     co_return in.size();
+  }
+
+  template <std::ranges::contiguous_range R>
+    requires coasio::detail::byte_like<std::ranges::range_reference_t<R>>
+  auto write(const R &buffer) {
+    return write(std::as_bytes(
+        std::span{std::ranges::data(buffer), std::ranges::size(buffer)}));
   }
 
   task<io_result<size_t>> write(std::span<const std::byte> buf) {
