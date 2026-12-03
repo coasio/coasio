@@ -108,7 +108,7 @@ concept framed = requires(F &f) {
   {
     f.write_frame(std::declval<const typename F::codec_type::encode_type>())
   } -> awaitable_of<io_result<void>>;
-} && codec<typename F::codec_typ, typename F::buffer_type>;
+} && codec<typename F::codec_type, typename F::buffer_type>;
 } // namespace coasio::io
 
 #endif // !COASIO_IO_CONCEPTS_HPP

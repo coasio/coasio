@@ -6,6 +6,17 @@
 
 namespace coasio::io {
 
+/** Buffered asynchronous reader.
+
+    Wraps an `async_read_stream` and a `dynamic_buffer`.
+
+    `fill_buf()` returns a view of available data, filling from the
+    underlying stream when the buffer is empty. Call `consume()` after
+    processing data.
+
+    @par Thread safety
+        Not thread-safe.
+*/
 template <async_read_stream S, dynamic_buffer B = bytes_mut> class buf_reader {
 public:
   explicit buf_reader(S stream) : stream_(std::move(stream)), buffer_() {}
@@ -14,6 +25,9 @@ public:
 
   buf_reader(buf_reader &) = delete;
   buf_reader &operator=(buf_reader &) = delete;
+
+  buf_reader(buf_reader &&) = default;
+  buf_reader &operator=(buf_reader &&) = default;
 
   task<io_result<std::span<const std::byte>>> fill_buf() {
     if (buffer_.readable_bytes() != 0)

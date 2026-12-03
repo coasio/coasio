@@ -1,6 +1,7 @@
 #ifndef COASIO_IO_CODECS_LINES_HPP
 #define COASIO_IO_CODECS_LINES_HPP
 
+#include <algorithm>
 #include <string>
 
 #include "coasio/io/bytes_mut.hpp"
@@ -41,7 +42,7 @@ public:
   template <dynamic_buffer B>
   io_result<void> encode(const encode_type &msg, B &write_buf) {
     auto write_span = write_buf.writable_span(msg.size() + 1);
-    std::ranges::copy(write_span.begin(), msg.size(), msg.begin());
+    std::ranges::copy_n(msg.begin(), msg.size(), write_buf.begin());
     write_span[msg.size()] = std::byte{'\n'};
     write_buf.commit(msg.size() + 1);
     return {};

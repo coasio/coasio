@@ -12,8 +12,21 @@
 
 namespace coasio::io {
 
+/** A contiguous mutable byte buffer with independent read and write positions.
+
+    Provides a growable storage with `readable_span()` / `writable_span()`
+    and the classic `commit` / `advance` interface. Compacts data when the
+    read index crosses the midpoint of the storage.
+
+    @par Thread safety
+        Not thread-safe.
+*/
 class bytes_mut {
 public:
+  /** Construct with the given initial capacity.
+
+      @param initial_capacity Initial size of the internal storage.
+  */
   explicit bytes_mut(const size_t initial_capacity = 4096)
       : storage_(initial_capacity) {}
   ~bytes_mut() = default;
@@ -35,18 +48,37 @@ public:
   bytes_mut(const bytes_mut &) = delete;
   bytes_mut &operator=(const bytes_mut &) = delete;
 
+  /** Return a view of the currently readable bytes.
+
+      @return A span covering the readable bytes.
+
+      @par Lifetime
+        Valid until `reserve()` or `writable_span()` reallocates storage..
+   */
   [[nodiscard]] std::span<const std::byte> readable_span() const noexcept {
     return {storage_.data() + read_idx_, write_idx_ - read_idx_};
   }
 
+  /** Return the number of readable bytes. */
   [[nodiscard]] size_t readable_bytes() const noexcept {
     return write_idx_ - read_idx_;
   }
 
+  /** Return the total capacity of the internal storage. */
   [[nodiscard]] size_t capacity() const noexcept { return storage_.size(); }
 
+  /** Return `true` if there are no readable bytes. */
   [[nodiscard]] bool empty() const noexcept { return read_idx_ == write_idx_; }
 
+  /** Return a writable view, growing the storage if necessary.
+
+      @param min_bytes Minimum number of bytes required.
+      @return A span covering at least `min_bytes` writable bytes.
+
+      @par Lifetime
+        Valid until a later `reserve()` or `writable_span()` reallocates
+        storage.
+  */
   [[nodiscard]] std::span<std::byte> writable_span(const size_t min_bytes = 0) {
     if (min_bytes > storage_.size() - write_idx_) {
       storage_.resize(write_idx_ + min_bytes);
@@ -54,10 +86,23 @@ public:
     return {storage_.data() + write_idx_, storage_.size() - write_idx_};
   }
 
+  /** Make the most recently written bytes readable.
+
+      @param bytes_written Number of bytes that were written into
+                           the previous `writable_span()`.
+  */
   void commit(const size_t bytes_written) noexcept {
     write_idx_ += bytes_written;
   }
 
+  /** Discard `bytes_consumed` bytes from the front of the buffer.
+
+    Compacts the remaining data when the read index passes the midpoint
+    of the storage.
+
+      @param bytes_consumed Bytes to discard. Must not exceed
+    `readable_bytes()`.
+   */
   void advance(const size_t bytes_consumed) noexcept {
     read_idx_ += bytes_consumed;
     if (read_idx_ == write_idx_) {
@@ -70,11 +115,17 @@ public:
     }
   }
 
+  /** Discard all data and reset both indexes to zero. */
   void clear() noexcept {
     read_idx_ = 0;
     write_idx_ = 0;
   }
 
+  /** Ensure the buffer can accept at least `additional` more bytes
+      without reallocation.
+
+      @param additional Minimum extra capacity required after `write_idx_`.
+  */
   void reserve(const size_t additional) {
     if (const size_t required = write_idx_ + additional;
         required > storage_.size()) {
