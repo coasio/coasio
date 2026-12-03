@@ -36,9 +36,12 @@ concept dynamic_buffer = requires(B &b, const B &cb, std::size_t n) {
   { cb.readable_span() } noexcept -> std::same_as<std::span<const std::byte>>;
   { cb.readable_bytes() } noexcept -> std::same_as<std::size_t>;
   { cb.empty() } noexcept -> std::same_as<bool>;
+  { cb.capacity() } noexcept -> std::same_as<std::size_t>;
+  { b.writable_span() } -> std::same_as<std::span<std::byte>>;
   { b.writable_span(n) } -> std::same_as<std::span<std::byte>>;
-  { b.commit(n) } noexcept;
-  { b.advance(n) } noexcept;
+  { b.commit(n) } noexcept -> std::same_as<void>;
+  { b.advance(n) } noexcept -> std::same_as<void>;
+  { b.clear() } noexcept -> std::same_as<void>;
 };
 
 /// Raw IO
@@ -86,6 +89,10 @@ concept codec =
 
       {
         c.decode(read_buf)
+      } -> std::same_as<io_result<std::optional<typename C::decode_type>>>;
+
+      {
+        c.decode_eof(read_buf)
       } -> std::same_as<io_result<std::optional<typename C::decode_type>>>;
 
       {

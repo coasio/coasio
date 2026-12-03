@@ -39,15 +39,31 @@ public:
     return line;
   }
 
+  static io_result<std::optional<decode_type>>
+  decode_eof(std::span<const std::byte> &read_buf) {
+    if (read_buf.empty()) {
+      return std::nullopt;
+    }
+
+    std::string line(reinterpret_cast<const char *>(read_buf.data()),
+                     read_buf.size());
+
+    read_buf = read_buf.subspan(read_buf.size());
+
+    return line;
+  }
+
   template <dynamic_buffer B>
-  io_result<void> encode(const encode_type &msg, B &write_buf) {
+  static io_result<void> encode(const encode_type &msg, B &write_buf) {
     auto write_span = write_buf.writable_span(msg.size() + 1);
-    std::ranges::copy_n(msg.begin(), msg.size(), write_buf.begin());
+    std::ranges::copy_n(msg.begin(), msg.size(), write_span.begin());
     write_span[msg.size()] = std::byte{'\n'};
     write_buf.commit(msg.size() + 1);
     return {};
   }
 };
+
+static_assert(codec<line_codec, bytes_mut>);
 
 } // namespace coasio::io::codecs
 

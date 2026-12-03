@@ -12,7 +12,12 @@ template <async_stream S, typename C, dynamic_buffer B = bytes_mut>
   requires codec<C, B>
 class framed {
   task<io_result<size_t>> read_more() {
-    const auto r = co_await stream_.read_some(read_buffer_.writable_span(4069));
+    if (read_buffer_.readable_bytes() >= max_buffer_size_) {
+      // TODO: use coasio error
+      co_return std::unexpected{asio::error::message_size};
+    }
+    const auto r =
+        co_await stream_.read_some(read_buffer_.writable_span(chunk_size_));
     if (r) {
       read_buffer_.commit(*r);
     }
@@ -23,11 +28,18 @@ public:
   using codec_type = C;
   using buffer_type = B;
 
-  explicit framed(S stream, C codec)
-      : stream_(std::move(stream)), codec_(std::move(codec)) {}
+  explicit framed(S stream, C codec, const size_t chunk_size = 1024,
+                  const size_t max_buffer_size = 4096)
+      : stream_(std::move(stream)), codec_(std::move(codec)),
+        chunk_size_(chunk_size), max_buffer_size_(max_buffer_size) {
+    assert(chunk_size_ > 0 && "chunk_size must be greater than zero.");
+    assert(max_buffer_size_ >= chunk_size_ &&
+           "max_buffer_size must be greater or equal to chunk_size");
+  }
 
   framed(const framed &) = delete;
   framed &operator=(const framed &) = delete;
+
   framed(framed &&) = default;
   framed &operator=(framed &&) = default;
 
@@ -35,18 +47,20 @@ public:
     for (;;) {
       auto view = read_buffer_.readable_span();
       const auto before = view.size();
-      auto r = codec_.decode(view);
+      auto r = eof_ ? codec_.decode_eof(view) : codec_.decode(view);
       read_buffer_.advance(before - view.size());
       if (!r)
         co_return std::unexpected{r.error()};
       if (*r)
         co_return r;
+      if (eof_)
+        co_return std::nullopt;
 
       auto n = co_await read_more();
       if (!n) {
-        if (n.error() == asio::error::eof && read_buffer_.empty())
-          co_return std::nullopt;
-        co_return std::unexpected{n.error()};
+        if (n.error() != asio::error::eof)
+          co_return std::unexpected{n.error()};
+        eof_ = true;
       }
     }
   }
@@ -69,6 +83,9 @@ private:
   B read_buffer_;
   B write_buffer_;
   C codec_;
+  size_t chunk_size_;
+  size_t max_buffer_size_;
+  bool eof_{false};
 };
 
 } // namespace coasio::io
