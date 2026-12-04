@@ -1,21 +1,16 @@
-#include <coasio.hpp>
-
+#include "coasio/combinators.hpp"
+#include "coasio/combinators/select.hpp"
 #include "coasio/net/ip_address.hpp"
 #include "coasio/net/tcp.hpp"
+#include "coasio/signal.hpp"
 #include "coasio/time.hpp"
+
+#include <coasio.hpp>
 
 #include <atomic>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-
-#define COASIO_MAIN$()                                                         \
-  auto __user_main() -> ::coasio::task<int>;                                   \
-  int main() {                                                                 \
-    ::coasio::runtime rt;                                                      \
-    rt.block_on(__user_main());                                                \
-  }                                                                            \
-  auto __user_main() -> ::coasio::task<int>
 
 struct ServerStats {
   std::atomic<size_t> active_clients{0};
@@ -148,7 +143,7 @@ coasio::task<void> client_handler(coasio::net::tcp::socket sk) {
   co_return;
 }
 
-COASIO_MAIN$() {
+coasio::task<int> server() {
   auto maybeListener = coasio::net::tcp::listener::bind(
       coasio::net::tcp::endpoint{coasio::net::ip_address::v4(), 8080});
   if (!maybeListener) {
@@ -167,15 +162,38 @@ COASIO_MAIN$() {
   coasio::spawn(metrics_monitor_task());
 
   for (;;) {
-    auto maybeSocket = co_await listener.accept();
-    if (!maybeSocket) {
-      std::cerr << "[Error] accept " << maybeSocket.error().message()
-                << std::endl;
+    auto r = co_await coasio::combinators::select(listener.accept(),
+                                                  coasio::signal::ctrl_c());
+    if (!r) {
+      std::cerr << "[Error] select " << r.error().message() << std::endl;
       co_return 1;
     }
-    auto socket = std::move(*maybeSocket);
-    coasio::spawn(client_handler(std::move(socket)));
-  }
 
-  co_return 0;
+    auto s = std::visit(
+        []<typename T>(T &&arg) -> int {
+          if constexpr (coasio::combinators::is_branch_index<T, 0>) {
+            auto maybeSocket = std::move(arg).value;
+            if (!maybeSocket) {
+              std::cerr << "[Error] accept " << maybeSocket.error().message()
+                        << std::endl;
+              return 1;
+            }
+            auto socket = std::move(*maybeSocket);
+            coasio::spawn(client_handler(std::move(socket)));
+            return 0;
+          } else {
+            return 1;
+          }
+        },
+        *r);
+    if (s) {
+      co_return s;
+    }
+  }
+}
+
+int main() {
+  auto rt = coasio::runtime_builder{}.set_io_worker_count(2).build();
+
+  return rt.block_on(server);
 }

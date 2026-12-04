@@ -52,16 +52,14 @@ template <typename F> class blocking_awaiter {
 
   F f_;
   pool *pool_;
-  std::shared_ptr<cancel_scope> scope_;
+  cancel_scope *scope_{nullptr};
   cancel_guard guard_;
   std::shared_ptr<cb_t> cb_;
 
 public:
   blocking_awaiter(pool &p, F f) : f_(std::move(f)), pool_(&p) {}
 
-  void set_cancel_scope(std::shared_ptr<cancel_scope> s) noexcept {
-    guard_.bind(scope_ = std::move(s));
-  }
+  void set_cancel_scope(cancel_scope *s) noexcept { guard_.bind(scope_ = s); }
 
   bool await_ready() noexcept { return scope_ && scope_->cancelled(); }
 

@@ -19,7 +19,6 @@ public:
   struct promise_type : detail::root_node {
     std::optional<T> result_;
     std::exception_ptr exception_;
-    std::shared_ptr<cancel_scope> owning_scope_;
     sync::oneshot::sender<detail::root_outcome<T>> result_sender_;
     std::coroutine_handle<> continuation_;
     bool detached_ = false;
@@ -71,7 +70,7 @@ public:
 
     template <typename U> auto await_transform(task<U> &&child) {
       auto &cp = child.handle().promise();
-      cp.owning_scope_ = owning_scope_;
+      cp.scope_raw_ = scope_raw_;
       return std::move(child);
     }
 
@@ -83,8 +82,8 @@ public:
     template <typename Awaitable>
     decltype(auto) await_transform(Awaitable &&a) {
       // Leaves (timers, sockets, etc.)
-      if constexpr (requires { a.set_cancel_scope(owning_scope_); }) {
-        a.set_cancel_scope(owning_scope_);
+      if constexpr (requires { a.set_cancel_scope(scope_raw_); }) {
+        a.set_cancel_scope(scope_raw_);
       } else {
         static_assert(sizeof(Awaitable) == 0,
                       "This awaitable don't have set_cancel_scope");
@@ -157,6 +156,7 @@ public:
   }
 
   void set_owning_scope(std::shared_ptr<cancel_scope> owning_scope) {
+    handle_.promise().scope_raw_ = owning_scope.get();
     handle_.promise().owning_scope_ = std::move(owning_scope);
   }
 
@@ -174,7 +174,6 @@ template <> class task<void> {
 public:
   struct promise_type : detail::root_node {
     std::exception_ptr exception_;
-    std::shared_ptr<cancel_scope> owning_scope_;
     sync::oneshot::sender<detail::root_outcome<void>> result_sender_;
     std::coroutine_handle<> continuation_;
     bool detached_ = false;
@@ -219,7 +218,7 @@ public:
 
     template <typename U> auto await_transform(task<U> &&child) {
       auto &cp = child.handle().promise();
-      cp.owning_scope_ = owning_scope_;
+      cp.scope_raw_ = scope_raw_;
       return std::move(child);
     }
 
@@ -231,8 +230,8 @@ public:
     template <typename Awaitable>
     decltype(auto) await_transform(Awaitable &&a) {
       // Leaves (timers, sockets, etc.)
-      if constexpr (requires { a.set_cancel_scope(owning_scope_); }) {
-        a.set_cancel_scope(owning_scope_);
+      if constexpr (requires { a.set_cancel_scope(scope_raw_); }) {
+        a.set_cancel_scope(scope_raw_);
       } else {
         // TODO: To be replaced with a proper error mechanism that only triggers
         // in library tests
@@ -306,6 +305,7 @@ public:
   }
 
   void set_owning_scope(std::shared_ptr<cancel_scope> owning_scope) {
+    handle_.promise().scope_raw_ = owning_scope.get();
     handle_.promise().owning_scope_ = std::move(owning_scope);
   }
 
