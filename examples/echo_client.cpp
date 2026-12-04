@@ -1,24 +1,40 @@
 #include <coasio.hpp>
 #include <coasio/net/tcp.hpp>
-#include <coasio/time.hpp>
+#include <coasio/signal.hpp>
 
+#include <iostream>
 #include <random>
-#include <ranges>
 #include <vector>
 
-#define COASIO_MAIN$()                                                         \
-  auto __user_main() -> ::coasio::task<int>;                                   \
-  int main() {                                                                 \
-    ::coasio::runtime rt;                                                      \
-    rt.block_on(__user_main());                                                \
-  }                                                                            \
-  auto __user_main() -> ::coasio::task<int>
+constexpr size_t client_number = 1000;
+constexpr size_t message_size = 1024;
 
-coasio::task<void> client(const size_t id, const size_t message_size) {
+coasio::task<void> client(const size_t id) {
+  static std::atomic<size_t> clients_number = 0;
+  bool reported = false;
+  struct b {
+    bool &reported_;
+    explicit b(bool &reported) : reported_(reported) {}
+    ~b() {
+      if (!reported_) {
+        clients_number.fetch_add(1);
+        reported_ = true;
+      }
+    }
+  } _b{reported};
+
+  auto ts = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  auto t0 = ts();
   auto maybeStream =
-      co_await coasio::net::tcp::socket::connect_to("127.0.0.1:8080");
+      co_await coasio::net::tcp::socket::connect_to(coasio::net::tcp::endpoint{
+          coasio::net::ip_address::from_string("127.0.0.1").value(), 8080});
   if (!maybeStream) {
-    std::cerr << "[Error] connect failed: " << maybeStream.error().message()
+    std::cerr << "[Error] [" << id
+              << "] connect failed: " << maybeStream.error().message()
               << std::endl;
     co_return;
   }
@@ -29,6 +45,7 @@ coasio::task<void> client(const size_t id, const size_t message_size) {
   std::uniform_int_distribution<unsigned short> distrib(0, 255);
 
   std::vector<std::byte> buffer(message_size);
+  std::vector<std::byte> read_buffer(message_size);
   std::ranges::generate(buffer,
                         [&]() { return static_cast<std::byte>(distrib(gen)); });
   while (true) {
@@ -38,7 +55,7 @@ coasio::task<void> client(const size_t id, const size_t message_size) {
       break;
     }
 
-    auto rd_res = co_await stream.read_some(buffer);
+    auto rd_res = co_await stream.read_some(read_buffer);
     if (!rd_res) {
       std::cerr << "[Error] [client " << id
                 << "] read failed: " << rd_res.error().message() << std::endl;
@@ -49,23 +66,28 @@ coasio::task<void> client(const size_t id, const size_t message_size) {
                 << std::endl;
       break;
     }
+    if (!reported) {
+      clients_number.fetch_add(1);
+      reported = true;
+    }
+    // we want to keep the pressure on other clients
+    if (clients_number == client_number) {
+      co_return;
+    }
   }
 }
 
-COASIO_MAIN$() {
-  constexpr size_t client_number = 20;
-  for (size_t i = 0; i < client_number; i++) {
-    constexpr size_t message_size = 1024;
-    coasio::spawn(client(i, message_size));
-  }
+int main() {
+  coasio::runtime rt = coasio::runtime_builder{}.set_io_worker_count(2).build();
 
-  while (true) {
-    if (auto slp_res = co_await coasio::time::sleep(std::chrono::seconds(1));
-        !slp_res) {
-      std::cerr << "[Error] sleep failed: " << slp_res.error().message()
-                << std::endl;
-      break;
+  return rt.block_on([]() -> coasio::task<int> {
+    for (size_t i = 0; i < client_number; i++) {
+      coasio::spawn(client(i));
     }
-  }
-  co_return 0;
+
+    // TODO: to be replaced with a dynamic join
+    auto _ = co_await coasio::signal::ctrl_c();
+
+    co_return 0;
+  });
 }

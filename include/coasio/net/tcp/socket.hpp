@@ -221,6 +221,6 @@ private:
 static_assert(coasio::io::async_read_stream<socket>);
 static_assert(coasio::io::async_write_stream<socket>);
 static_assert(coasio::io::async_stream<socket>);
-}; // namespace coasio::net::tcp
+} // namespace coasio::net::tcp
 
 #endif // !COASIO_NET_TCP_SOCKET_HPP

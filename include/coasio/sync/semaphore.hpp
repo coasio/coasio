@@ -241,7 +241,7 @@ public:
       : st_(std::make_shared<semaphore_detail::state>(initial_permits)) {}
 
   [[nodiscard]] std::optional<semaphore_permit>
-  try_acquire(size_t permits = 1) noexcept {
+  try_acquire(const size_t permits = 1) noexcept {
     if (permits > MAX_PERMITS)
       return std::nullopt;
     if (st_->try_acquire(permits))
@@ -252,12 +252,12 @@ public:
   struct acquire_awaiter {
     std::shared_ptr<semaphore_detail::state> st_;
     semaphore_detail::waiter w_;
-    std::shared_ptr<cancel_scope> scope_;
+    cancel_scope *scope_{nullptr};
     cancel_guard guard_;
     bool enqueued_{false};
 
     acquire_awaiter(std::shared_ptr<semaphore_detail::state> st,
-                    size_t n) noexcept
+                    const size_t n) noexcept
         : st_(std::move(st)) {
       w_.requested_permits = static_cast<ptrdiff_t>(n);
     }
@@ -267,9 +267,7 @@ public:
         st_->dequeue_or_return(&w_);
     }
 
-    void set_cancel_scope(std::shared_ptr<cancel_scope> s) noexcept {
-      guard_.bind(scope_ = std::move(s));
-    }
+    void set_cancel_scope(cancel_scope *s) noexcept { guard_.bind(scope_ = s); }
 
     bool await_ready() noexcept {
       if (coasio::detail::already_cancelled(scope_))
@@ -316,13 +314,13 @@ public:
     }
   };
 
-  [[nodiscard]] acquire_awaiter acquire(size_t permits = 1) noexcept {
+  [[nodiscard]] acquire_awaiter acquire(const size_t permits = 1) noexcept {
     assert(permits <= MAX_PERMITS &&
            "semaphore::acquire: permits exceeds MAX_PERMITS");
     return acquire_awaiter{st_, permits};
   }
 
-  void release(size_t permits = 1) noexcept { st_->release(permits); }
+  void release(const size_t permits = 1) noexcept { st_->release(permits); }
 
   [[nodiscard]] size_t available_permits() const noexcept {
     return st_->available_permits();
