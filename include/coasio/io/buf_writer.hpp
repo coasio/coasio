@@ -92,6 +92,7 @@ public:
         co_return std::unexpected{std::make_error_code(std::errc::io_error)};
       buffer_.advance(*r);
     }
+    co_return {};
   }
 
   S &inner() noexcept { return stream_; }

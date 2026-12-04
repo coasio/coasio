@@ -53,7 +53,7 @@ public:
       @return A span covering the readable bytes.
 
       @par Lifetime
-        Valid until `reserve()` or `writable_span()` reallocates storage..
+        Valid until `reserve()`, `writable_span()`, or `advance()`.
    */
   [[nodiscard]] std::span<const std::byte> readable_span() const noexcept {
     return {storage_.data() + read_idx_, write_idx_ - read_idx_};
@@ -70,18 +70,24 @@ public:
   /** Return `true` if there are no readable bytes. */
   [[nodiscard]] bool empty() const noexcept { return read_idx_ == write_idx_; }
 
-  /** Return a writable view, growing the storage if necessary.
+  /** Return a writable view, compacting or growing the storage if necessary.
 
       @param min_bytes Minimum number of bytes required.
       @return A span covering at least `min_bytes` writable bytes.
 
       @par Lifetime
-        Valid until a later `reserve()` or `writable_span()` reallocates
-        storage.
+        Valid until a later `reserve()` or `writable_span()`.
   */
   [[nodiscard]] std::span<std::byte> writable_span(const size_t min_bytes = 0) {
     if (min_bytes > storage_.size() - write_idx_) {
-      storage_.resize(write_idx_ + min_bytes);
+      if (const size_t unread = write_idx_ - read_idx_;
+          read_idx_ != 0 && min_bytes <= storage_.size() - unread) {
+        std::memmove(storage_.data(), storage_.data() + read_idx_, unread);
+        read_idx_ = 0;
+        write_idx_ = unread;
+      } else {
+        storage_.resize(write_idx_ + min_bytes);
+      }
     }
     return {storage_.data() + write_idx_, storage_.size() - write_idx_};
   }
@@ -92,6 +98,7 @@ public:
                            the previous `writable_span()`.
   */
   void commit(const size_t bytes_written) noexcept {
+    assert(write_idx_ + bytes_written <= storage_.size());
     write_idx_ += bytes_written;
   }
 
@@ -104,6 +111,7 @@ public:
     `readable_bytes()`.
    */
   void advance(const size_t bytes_consumed) noexcept {
+    assert(bytes_consumed <= readable_bytes());
     read_idx_ += bytes_consumed;
     if (read_idx_ == write_idx_) {
       clear();

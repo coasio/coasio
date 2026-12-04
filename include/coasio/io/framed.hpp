@@ -65,7 +65,7 @@ public:
     }
   }
 
-  task<io_result<void>> write_frame(typename C::encode_type frame) {
+  task<io_result<void>> write_frame(typename C::encode_type &frame) {
     if (auto r = codec_.encode(frame, write_buffer_); !r) {
       write_buffer_.clear();
       co_return std::unexpected{r.error()};
@@ -76,6 +76,7 @@ public:
         co_return std::unexpected{n.error()};
       write_buffer_.advance(*n);
     }
+    co_return {};
   }
 
 private:

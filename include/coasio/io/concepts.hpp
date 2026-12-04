@@ -70,7 +70,7 @@ concept async_buf_read_stream =
 
 template <typename S>
 concept async_buf_write_stream =
-    async_write_stream<S> && requires(S &s, std::span<const std::byte> &buf) {
+    async_write_stream<S> && requires(S &s, std::span<const std::byte> buf) {
       { s.write(buf) } -> awaitable_of<io_result<std::size_t>>;
       { s.flush() } -> awaitable_of<io_result<void>>;
     };
@@ -113,7 +113,7 @@ concept framed_io = requires(F &f) {
       io_result<std::optional<typename F::codec_type::decode_type>>>;
 
   {
-    f.write_frame(std::declval<const typename F::codec_type::encode_type>())
+    f.write_frame(std::declval<const typename F::codec_type::encode_type &>())
   } -> awaitable_of<io_result<void>>;
 } && codec<typename F::codec_type, typename F::buffer_type>;
 } // namespace coasio::io
