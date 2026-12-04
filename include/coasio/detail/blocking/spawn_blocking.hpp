@@ -27,6 +27,8 @@ struct control_block final : control_block_base {
       : fn(std::move(f)), rt(r), h(handle) {}
 
   void execute() override {
+    // TODO: use context_guard like runtime::worker
+    coasio::detail::set_current_runtime(rt);
     try {
       if constexpr (std::is_void_v<T>)
         fn();

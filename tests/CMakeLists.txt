@@ -19,10 +19,23 @@ function(coasio_add_test TEST_NAME)
 endfunction()
 
 coasio_add_test(rt_basic runtime_basic.cpp)
+
+# Sync
 coasio_add_test(sync_oneshot sync/oneshot.cpp)
 coasio_add_test(sync_semaphore sync/semaphore.cpp)
+
+# Blocking
 coasio_add_test(blocking_spawn_blocking blocking/spawn_blocking.cpp)
+
+# Combinators
 coasio_add_test(combinators_select combinators/select.cpp)
 coasio_add_test(combinators_race combinators/race.cpp)
 coasio_add_test(combinators_timeout combinators/timeout.cpp)
 coasio_add_test(combinators_join combinators/join.cpp)
+
+# IO
+coasio_add_test(io_read io/bytes_mut.cpp)
+coasio_add_test(io_buf_reader io/buf_reader.cpp)
+coasio_add_test(io_buf_writer io/buf_writer.cpp)
+coasio_add_test(io_buf_stream io/buf_stream.cpp)
+coasio_add_test(io_framed io/framed.cpp)

@@ -75,12 +75,12 @@ public:
     asio::file_base::flags flags = options.into_asio_flags();
 
     auto file_ = co_await spawn_blocking([p, flags, &ec] {
-      asio::stream_file file_{detail::current_runtime()->get_io_context()};
+      asio::stream_file asio_file_{detail::current_runtime()->get_io_context()};
       // to prevent encoding corrupt in windows
       // TODO: create a native using CreateFileW and pass it to asio obj
       const std::string path_str = p.string();
-      file_.open(path_str.c_str(), flags, ec);
-      return file_;
+      asio_file_.open(path_str.c_str(), flags, ec);
+      return asio_file_;
     });
     if (ec)
       co_return std::unexpected(ec);

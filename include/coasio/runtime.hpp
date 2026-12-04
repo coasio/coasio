@@ -286,6 +286,10 @@ public:
 
   ~runtime();
 
+  static void set_current_runtime(runtime *rt) noexcept {
+    current_runtime_ = rt;
+  }
+
   static runtime *current() noexcept { return current_runtime_; }
 
   static worker *current_worker() noexcept { return worker::current(); }
@@ -417,6 +421,10 @@ private:
 };
 
 namespace detail {
+inline void set_current_runtime(runtime *rt) noexcept {
+  runtime::set_current_runtime(rt);
+}
+
 inline runtime *current_runtime() noexcept { return runtime::current(); }
 
 inline worker *current_worker() noexcept { return runtime::current_worker(); }
