@@ -10,54 +10,10 @@
 #include <variant>
 #include <vector>
 
+#include "coasio/concepts.hpp"
 #include "coasio/runtime.hpp"
 
 namespace coasio::detail {
-
-// Resolves the awaiter object for any type supporting co_await
-template <typename Aw>
-constexpr decltype(auto)
-get_awaiter(Aw &&aw) noexcept(noexcept(std::forward<Aw>(aw))) {
-  if constexpr (requires { std::forward<Aw>(aw).operator co_await(); }) {
-    return std::forward<Aw>(aw).operator co_await();
-  } else if constexpr (requires { operator co_await(std::forward<Aw>(aw)); }) {
-    return operator co_await(std::forward<Aw>(aw));
-  } else {
-    return std::forward<Aw>(aw);
-  }
-}
-
-template <typename Aw>
-concept awaitable = requires(Aw &&aw, std::coroutine_handle<> h) {
-  {
-    get_awaiter(std::forward<Aw>(aw)).await_ready()
-  } -> std::convertible_to<bool>;
-  { get_awaiter(std::forward<Aw>(aw)).await_suspend(h) };
-  { get_awaiter(std::forward<Aw>(aw)).await_resume() };
-} && requires(Aw &&aw, std::coroutine_handle<> h) {
-  requires(
-      std::same_as<decltype(get_awaiter(std::forward<Aw>(aw))
-                                .await_suspend(
-                                    std::declval<std::coroutine_handle<>>())),
-                   void> ||
-      std::same_as<decltype(get_awaiter(std::forward<Aw>(aw))
-                                .await_suspend(
-                                    std::declval<std::coroutine_handle<>>())),
-                   bool> ||
-      std::convertible_to<
-          decltype(get_awaiter(std::forward<Aw>(aw))
-                       .await_suspend(std::declval<std::coroutine_handle<>>())),
-          std::coroutine_handle<>>);
-};
-
-template <awaitable Aw>
-using await_result_t = decltype(get_awaiter(std::declval<Aw>()).await_resume());
-
-template <typename Aw>
-concept coasio_awaitable =
-    awaitable<Aw> && (requires(Aw &aw, cancel_scope *scope) {
-      aw.set_cancel_scope(scope);
-    } || is_task_v<Aw>);
 
 // Result traits
 
