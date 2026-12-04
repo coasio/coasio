@@ -1,6 +1,12 @@
 #ifndef COASIO_IO_FRAMED_HPP
 #define COASIO_IO_FRAMED_HPP
 
+#include <cassert>
+#include <expected>
+#include <optional>
+#include <system_error>
+#include <utility>
+
 #include <asio/error.hpp>
 
 #include "bytes_mut.hpp"
@@ -65,7 +71,7 @@ public:
     }
   }
 
-  task<io_result<void>> write_frame(typename C::encode_type &frame) {
+  task<io_result<void>> write_frame(const typename C::encode_type &frame) {
     if (auto r = codec_.encode(frame, write_buffer_); !r) {
       write_buffer_.clear();
       co_return std::unexpected{r.error()};
