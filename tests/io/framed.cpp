@@ -90,8 +90,10 @@ TEST_CASE("framed line_codec handles asio::error::eof and write_frame",
     REQUIRE(f2.has_value());
     CHECK_FALSE(f2->has_value());
 
-    REQUIRE(co_await f.write_frame("hello"sv));
-    REQUIRE(co_await f.write_frame("world"sv));
+    auto w1 = co_await f.write_frame("hello"sv);
+    REQUIRE(w1.has_value());
+    auto w2 = co_await f.write_frame("world"sv);
+    REQUIRE(w2.has_value());
   }());
 }
 
@@ -129,7 +131,8 @@ TEST_CASE("framed length_delimited_codec round-trips across chunked I/O",
     REQUIRE(r3.has_value());
     CHECK_FALSE(r3->has_value());
 
-    REQUIRE(co_await f.write_frame(msg1));
+    auto w = co_await f.write_frame(msg1);
+    REQUIRE(w.has_value());
   }());
 }
 

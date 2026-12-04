@@ -49,15 +49,18 @@ TEST_CASE("buf_stream supports independent buffered read and write",
     CHECK(*r == 3);
     CHECK(rest.substr(0, *r) == "g\np");
 
-    REQUIRE(co_await stream.write("ok-"sv));
+    auto w1 = co_await stream.write("ok-"sv);
+    REQUIRE(w1.has_value());
     CHECK(stream.write_pending() == 3);
     CHECK(stream.inner().written().empty());
 
     // Large write >= write_capacity (8) flushes "ok-" first; once the
     // remaining tail drops below 8 bytes under chunked writes, it is buffered.
-    REQUIRE(co_await stream.write("0123456789"sv));
+    auto w2 = co_await stream.write("0123456789"sv);
+    REQUIRE(w2.has_value());
     CHECK(stream.write_pending() == 6);
-    REQUIRE(co_await stream.flush());
+    auto f = co_await stream.flush();
+    REQUIRE(f.has_value());
     CHECK(stream.write_pending() == 0);
     CHECK(stream.inner().written() == "ok-0123456789");
   }());

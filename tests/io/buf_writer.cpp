@@ -54,15 +54,18 @@ TEST_CASE("buf_writer flushes on overflow and handles partial stream writes",
     ss.set_max_write_chunk(2);
     coasio::io::buf_writer writer{std::move(ss), 8};
 
-    REQUIRE(co_await writer.write("12345"sv));
+    auto w1 = co_await writer.write("12345"sv);
+    REQUIRE(w1.has_value());
     CHECK(writer.inner().written().empty());
 
     // 5 + 5 > 8 -> triggers flush of "12345" in 2-byte chunks, then buffers
     // "67890".
-    REQUIRE(co_await writer.write("67890"sv));
+    auto w2 = co_await writer.write("67890"sv);
+    REQUIRE(w2.has_value());
     CHECK(writer.inner().written() == "12345");
 
-    REQUIRE(co_await writer.flush());
+    auto f = co_await writer.flush();
+    REQUIRE(f.has_value());
     CHECK(writer.inner().written() == "1234567890");
   }());
 }
@@ -73,7 +76,8 @@ TEST_CASE("buf_writer large write flushes pending data first to preserve order",
     coasio::io::test::string_stream ss;
     coasio::io::buf_writer writer{std::move(ss), 8};
 
-    REQUIRE(co_await writer.write("head-"sv));
+    auto w = co_await writer.write("head-"sv);
+    REQUIRE(w.has_value());
     CHECK(writer.inner().written().empty());
 
     // >= capacity (8) -> flushes "head-" first, then writes "0123456789"
@@ -91,7 +95,8 @@ TEST_CASE("buf_writer propagates stream errors", "[io][buf_writer]") {
     ss.set_write_error(std::make_error_code(std::errc::broken_pipe));
     coasio::io::buf_writer writer{std::move(ss), 8};
 
-    REQUIRE(co_await writer.write("abc"sv));
+    auto w = co_await writer.write("abc"sv);
+    REQUIRE(w.has_value());
     auto f = co_await writer.flush();
     REQUIRE_FALSE(f.has_value());
     CHECK(f.error() == std::make_error_code(std::errc::broken_pipe));
