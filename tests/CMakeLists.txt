@@ -35,3 +35,7 @@ coasio_add_test(combinators_join combinators/join.cpp)
 
 # IO
 coasio_add_test(io_read io/bytes_mut.cpp)
+coasio_add_test(io_buf_reader io/buf_reader.cpp)
+coasio_add_test(io_buf_writer io/buf_writer.cpp)
+coasio_add_test(io_buf_stream io/buf_stream.cpp)
+coasio_add_test(io_framed io/framed.cpp)

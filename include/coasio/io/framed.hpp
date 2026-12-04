@@ -67,6 +67,8 @@ public:
         if (n.error() != asio::error::eof)
           co_return std::unexpected{n.error()};
         eof_ = true;
+      } else if (*n == 0) {
+        eof_ = true;
       }
     }
   }

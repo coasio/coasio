@@ -1,6 +1,7 @@
 #ifndef COASIO_IO_BUFFER_MUT_HPP
 #define COASIO_IO_BUFFER_MUT_HPP
 
+#include <cassert>
 #include <cstddef>
 #include <cstring>
 #include <span>
