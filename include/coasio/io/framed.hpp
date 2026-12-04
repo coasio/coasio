@@ -14,7 +14,7 @@ class framed {
   task<io_result<size_t>> read_more() {
     if (read_buffer_.readable_bytes() >= max_buffer_size_) {
       // TODO: use coasio error
-      co_return std::unexpected{asio::error::message_size};
+      co_return std::unexpected{std::make_error_code(std::errc::message_size)};
     }
     const auto r =
         co_await stream_.read_some(read_buffer_.writable_span(chunk_size_));
