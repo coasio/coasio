@@ -5,6 +5,7 @@
 #include <asio/ip/tcp.hpp>
 
 #include "coasio/detail/async_op.hpp"
+#include "coasio/detail/cancel_relay.hpp"
 #include "coasio/detail/fwd.hpp"
 #include "coasio/net/tcp/endpoint.hpp"
 #include "coasio/net/tcp/socket.hpp"
@@ -47,7 +48,7 @@ public:
       std::optional<socket> socket_;
       cancel_scope *scope_{nullptr};
       cancel_guard guard_;
-      asio::cancellation_slot slot_{};
+      detail::cancel_relay relay_;
 
       explicit listen_awaiter(listener &listener)
           : listener_{listener}, socket_{std::nullopt} {}
@@ -65,31 +66,33 @@ public:
         return false;
       }
 
-      void await_suspend(std::coroutine_handle<> h) noexcept {
+      bool await_suspend(std::coroutine_handle<> h) noexcept {
         runtime *rt = detail::current_runtime();
         worker *w = detail::current_worker();
         assert(rt && "coasio: no current runtime bound to this thread");
 
-        auto r = guard_.arm([] {}, &slot_);
+        auto r = guard_.arm([this] { relay_.request_cancel(); });
         if (r == cancel_guard::arm_result::already_cancelled) {
           ec_ = asio::error::operation_aborted;
-          detail::runtime_schedule_in(rt, w, h);
-          return;
+          return false;
         }
 
         auto alloc =
             detail::inline_op_allocator{scope_ ? scope_->op_buffer() : nullptr};
         listener_.asio_handle().async_accept(asio::bind_cancellation_slot(
-            slot_, asio::bind_allocator(
-                       alloc, [this, h, w, rt](const asio::error_code &ec,
-                                               asio::ip::tcp::socket sock) {
-                         guard_.disarm();
-                         ec_ = ec;
-                         if (!ec_) {
-                           socket_ = socket{(std::move(sock))};
-                         }
-                         detail::runtime_schedule_in(rt, w, h);
-                       })));
+            relay_.slot(),
+            asio::bind_allocator(alloc,
+                                 [this, h, w, rt](const asio::error_code &ec,
+                                                  asio::ip::tcp::socket sock) {
+                                   guard_.disarm();
+                                   ec_ = ec;
+                                   if (!ec_) {
+                                     socket_ = socket{(std::move(sock))};
+                                   }
+                                   if (relay_.on_completed())
+                                     detail::runtime_schedule_in(rt, w, h);
+                                 })));
+        return relay_.on_started();
       }
 
       std::expected<socket, std::error_code> await_resume() noexcept {

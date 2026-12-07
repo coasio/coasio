@@ -52,8 +52,7 @@ auto timeout_impl(std::chrono::duration<Rep, Period> duration, Aw &&op)
 
 template <typename Rep, typename Period, coasio_awaitable Aw>
 auto timeout(std::chrono::duration<Rep, Period> duration, Aw &&op) {
-  using value_t =
-      coasio::detail::unwrap_expected_ec_t<await_result_t<Aw>>;
+  using value_t = coasio::detail::unwrap_expected_ec_t<await_result_t<Aw>>;
   using ret_t = std::expected<value_t, std::error_code>;
   return detail::timeout_impl<ret_t>(duration, std::forward<Aw>(op));
 }

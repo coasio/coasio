@@ -23,6 +23,7 @@
 #include <asio/bind_allocator.hpp>
 #include <asio/bind_cancellation_slot.hpp>
 
+#include "cancel_relay.hpp"
 #include "coasio/cancel_scope.hpp"
 #include "coasio/error.hpp"
 #include "fwd.hpp"
@@ -40,7 +41,7 @@ template <typename Result, typename Initiator> class asio_awaitable {
   std::error_code ec_{};
   cancel_scope *scope_{nullptr};
   cancel_guard guard_;
-  asio::cancellation_slot slot_{};
+  cancel_relay relay_;
   NO_UNIQUE_ADDRESS result_storage<Result> store_{};
 
 public:
@@ -69,35 +70,37 @@ public:
     return false;
   }
 
-  void await_suspend(std::coroutine_handle<> h) noexcept {
+  bool await_suspend(std::coroutine_handle<> h) noexcept {
     runtime *rt = current_runtime();
     worker *w = current_worker();
     assert(rt && "coasio: no current runtime bound to this thread");
 
-    auto r = guard_.arm_slot_only(&slot_);
+    auto r = guard_.arm([this] { relay_.request_cancel(); });
     if (r == cancel_guard::arm_result::already_cancelled) {
       ec_ = coasio::error::cancelled;
-      runtime_schedule_in(rt, w, h);
-      return;
+      return false;
     }
 
     auto alloc = inline_op_allocator{scope_ ? scope_->op_buffer() : nullptr};
     init_(asio::bind_cancellation_slot(
-        slot_, asio::bind_allocator(alloc, [this, h, w, rt]<typename... Args>(
-                                               const std::error_code &ec,
-                                               Args &&...result) noexcept {
-          guard_.disarm();
-          ec_ = ec;
-          if constexpr (!std::is_void_v<Result>) {
-            if constexpr (sizeof...(result) > 0) {
-              // drops all but the first completion handler argument like the
-              // async_connect iterator (error_code, T, ignored...)
-              store_.value = std::move(std::get<0>(
-                  std::forward_as_tuple(std::forward<Args>(result)...)));
-            }
-          }
-          runtime_schedule_in(rt, w, h);
-        })));
+        relay_.slot(),
+        asio::bind_allocator(
+            alloc, [this, h, w, rt]<typename... Args>(
+                       const std::error_code &ec, Args &&...result) noexcept {
+              guard_.disarm();
+              ec_ = ec;
+              if constexpr (!std::is_void_v<Result>) {
+                if constexpr (sizeof...(result) > 0) {
+                  // drops all but the first completion handler argument like
+                  // the async_connect iterator (error_code, T, ignored...)
+                  store_.value = std::move(std::get<0>(
+                      std::forward_as_tuple(std::forward<Args>(result)...)));
+                }
+              }
+              if (relay_.on_completed())
+                runtime_schedule_in(rt, w, h);
+            })));
+    return relay_.on_started();
   }
 
   [[nodiscard]] std::expected<Result, std::error_code> await_resume() noexcept {

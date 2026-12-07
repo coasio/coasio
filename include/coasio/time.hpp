@@ -13,6 +13,7 @@
 
 #include "cancel_scope.hpp"
 #include "detail/async_op.hpp"
+#include "detail/cancel_relay.hpp"
 #include "detail/fwd.hpp"
 #include "detail/inline_op_allocator.hpp"
 
@@ -84,7 +85,7 @@ inline auto sleep(const std::chrono::milliseconds ms) {
     std::chrono::milliseconds duration_;
     cancel_scope *scope_{nullptr};
     cancel_guard guard_;
-    asio::cancellation_slot slot_{};
+    detail::cancel_relay relay_;
     std::unique_ptr<asio::steady_timer> timer_;
 
     explicit sleep_awaiter(const std::chrono::milliseconds duration)
@@ -105,16 +106,15 @@ inline auto sleep(const std::chrono::milliseconds ms) {
       return false;
     }
 
-    void await_suspend(std::coroutine_handle<> h) noexcept {
+    bool await_suspend(std::coroutine_handle<> h) noexcept {
       runtime *rt = detail::current_runtime();
       worker *w = detail::current_worker();
       assert(rt && "coasio: no current runtime bound to this thread");
 
-      auto r = guard_.arm([] {}, &slot_);
+      auto r = guard_.arm([this] { relay_.request_cancel(); });
       if (r == cancel_guard::arm_result::already_cancelled) {
         ec_ = coasio::error::cancelled;
-        detail::runtime_schedule_in(rt, w, h);
-        return;
+        return false;
       }
 
       auto alloc =
@@ -122,12 +122,15 @@ inline auto sleep(const std::chrono::milliseconds ms) {
       timer_ = std::make_unique<asio::steady_timer>(
           detail::get_current_io_context(), duration_);
       timer_->async_wait(asio::bind_cancellation_slot(
-          slot_, asio::bind_allocator(
-                     alloc, [this, h, w, rt](const asio::error_code &ec) {
-                       guard_.disarm();
-                       ec_ = ec;
-                       detail::runtime_schedule_in(rt, w, h);
-                     })));
+          relay_.slot(),
+          asio::bind_allocator(alloc,
+                               [this, h, w, rt](const asio::error_code &ec) {
+                                 guard_.disarm();
+                                 ec_ = ec;
+                                 if (relay_.on_completed())
+                                   detail::runtime_schedule_in(rt, w, h);
+                               })));
+      return relay_.on_started();
     }
 
     std::expected<void, std::error_code> await_resume() noexcept {
