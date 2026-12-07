@@ -180,7 +180,9 @@ cancel_guard::arm_slot_only(asio::cancellation_slot *out_slot) {
 }
 
 inline bool cancel_guard::disarm() noexcept {
-  if (!scope_) {
+  auto scope = std::exchange(scope_, nullptr);
+
+  if (!scope) {
     return state_.exchange(state::disarmed) == state::armed;
   }
 
@@ -189,12 +191,12 @@ inline bool cancel_guard::disarm() noexcept {
     return false;
   }
 
-  std::lock_guard lk(scope_->mtx_);
+  std::lock_guard lk(scope->mtx_);
   if (state_.load(std::memory_order_relaxed) != state::armed) {
     return false;
   }
 
-  scope_->unlink_locked(this);
+  scope->unlink_locked(this);
   cb_ = nullptr;
   state_.store(state::disarmed, std::memory_order_release);
   return true;
