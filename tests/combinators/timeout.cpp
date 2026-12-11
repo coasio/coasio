@@ -162,9 +162,10 @@ TEST_CASE("timeout: distinguishes timeout from parent cancellation",
 
   std::this_thread::sleep_for(20ms);
   h.abort();
-  auto join_res = rt.block_on(h.join());
 
-  REQUIRE(join_res.has_value());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
+
   REQUIRE(task_cancelled.load(std::memory_order_acquire));
 }
 
@@ -192,9 +193,9 @@ TEST_CASE("timeout: pre-cancelled parent returns error::cancelled",
   }(&task_cancelled));
 
   h.abort();
-  auto join_res = rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
-  REQUIRE(join_res.has_value());
   REQUIRE(task_cancelled.load(std::memory_order_acquire));
 }
 
@@ -273,8 +274,8 @@ TEST_CASE("timeout: non-cooperative timed-out task blocks combinator return",
   auto send_res = gate_tx_ptr->send(1234);
   REQUIRE(send_res.has_value());
 
-  auto join_res = rt.block_on(h.join());
-  REQUIRE(join_res.has_value());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
   REQUIRE(timeout_returned.load(std::memory_order_acquire));
   REQUIRE(op_finished.load(std::memory_order_acquire));

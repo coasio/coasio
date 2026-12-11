@@ -92,10 +92,16 @@ TEST_CASE("spawn_blocking cancels while queued in pool",
   std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
   victim.abort();
-  rt.block_on(victim.join());
+
+  rt.block_on([](auto h_) -> coasio::task<void> {
+    co_return co_await h_.join();
+  }(std::move(victim)));
 
   REQUIRE_FALSE(queued_task_executed->load(std::memory_order_relaxed));
 
   blocker_release->store(true, std::memory_order_release);
-  rt.block_on(blocker.join());
+
+  rt.block_on([](auto h_) -> coasio::task<void> {
+    co_return co_await h_.join();
+  }(std::move(blocker)));
 }

@@ -129,8 +129,7 @@ coasio::runtime::~runtime() {
   {
     std::lock_guard lock(roots_mutex_);
     for (auto *n = roots_head_; n; n = n->next_) {
-      if (n->scope_raw_)
-        n->scope_raw_->cancel();
+      n->scope_.cancel();
     }
   }
 

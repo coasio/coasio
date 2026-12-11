@@ -109,7 +109,12 @@ public:
     }
   }
 
-  detail::inline_op_buffer *op_buffer() noexcept { return &op_buf_; }
+  detail::inline_op_buffer *op_buffer() noexcept {
+    if (!op_buf_) {
+      op_buf_ = std::make_unique<detail::inline_op_buffer>();
+    }
+    return op_buf_.get();
+  }
 
 private:
   friend class cancel_guard;
@@ -132,11 +137,11 @@ private:
     g->prev_ = g->next_ = nullptr;
   }
 
-  detail::inline_op_buffer op_buf_;
+  std::unique_ptr<detail::inline_op_buffer> op_buf_{nullptr};
   std::mutex mtx_;
   asio::cancellation_signal sig_;
-  std::atomic<bool> cancelled_{false};
   cancel_guard *head_{nullptr};
+  std::atomic<bool> cancelled_{false};
 };
 
 template <class F>

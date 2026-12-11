@@ -97,9 +97,9 @@ TEST_CASE("join: parent cancellation aborts and drains all branches",
 
   std::this_thread::sleep_for(20ms);
   h.abort();
-  auto join_res = rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
-  REQUIRE(join_res.has_value());
   REQUIRE(cleaned_up_a.load(std::memory_order_acquire));
   REQUIRE(cleaned_up_b.load(std::memory_order_acquire));
 }
@@ -136,9 +136,9 @@ TEST_CASE("join: pre-cancelled parent returns error::cancelled cleanly",
       }(&cleaned_up_a, &cleaned_up_b));
 
   h.abort();
-  auto join_res = rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
-  REQUIRE(join_res.has_value());
   REQUIRE(cleaned_up_a.load(std::memory_order_acquire));
   REQUIRE(cleaned_up_b.load(std::memory_order_acquire));
 }
@@ -216,8 +216,8 @@ TEST_CASE("join: non-cooperative branch blocks join return",
   auto send_res = gate_tx_ptr->send(999);
   REQUIRE(send_res.has_value());
 
-  auto join_res = rt.block_on(h.join());
-  REQUIRE(join_res.has_value());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
   REQUIRE(join_returned.load(std::memory_order_acquire));
   REQUIRE(branch_b_finished.load(std::memory_order_acquire));
@@ -256,10 +256,10 @@ TEST_CASE("join: completion vs parent cancel race stress test",
 
     h.abort();
 
-    auto join_res = rt.block_on(h.join());
-    REQUIRE(join_res.has_value());
+    const int val = rt.block_on([](auto h_) -> coasio::task<int> {
+      co_return co_await h_.join();
+    }(std::move(h)));
 
-    int val = *join_res;
     REQUIRE((val == (42 + 99) || val == -2));
 
     REQUIRE_FALSE(branch_b_alive.load(std::memory_order_acquire));

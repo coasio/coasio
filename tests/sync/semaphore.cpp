@@ -106,8 +106,7 @@ TEST_CASE("async acquire: waiter unblocked by release", "[sync][semaphore]") {
 
     co_await coasio::time::sleep(std::chrono::milliseconds(5));
     sem.release(1);
-    auto r = co_await h.join();
-    REQUIRE(r.has_value());
+    co_await h.join();
   }());
 }
 
@@ -124,8 +123,7 @@ TEST_CASE("async acquire multi-permit waiter", "[sync][semaphore]") {
 
     co_await coasio::time::sleep(std::chrono::milliseconds(5));
     sem.release(3);
-    auto r = co_await h.join();
-    REQUIRE(r.has_value());
+    co_await h.join();
   }());
 }
 

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <queue>
 #include <ranges>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -17,7 +18,7 @@
 #include "detail/blocking/pool.hpp"
 #include "detail/blocking/spawn_blocking.hpp"
 #include "detail/fwd.hpp"
-#include "detail/root_node.hpp"
+#include "detail/root_task.hpp"
 #include "detail/uncancellable.hpp"
 #include "sync/oneshot.hpp"
 #include "task.hpp"
@@ -59,7 +60,7 @@ class worker {
     return h;
   }
 
-  bool try_push_local_task(std::coroutine_handle<> h) {
+  [[nodiscard]] bool try_push_local_task(std::coroutine_handle<> h) {
     std::lock_guard lock(local_queue_mutex_);
     size_t next_tail = local_queue_tail_ + 1;
     if (next_tail >= max_local_tasks_) {
@@ -72,6 +73,20 @@ class worker {
 
     local_queue_[local_queue_tail_] = h;
     local_queue_tail_ = next_tail;
+    return true;
+  }
+
+  [[nodiscard]] bool try_push_front_local_task(std::coroutine_handle<> h) {
+    std::lock_guard lock(local_queue_mutex_);
+    const size_t next_head =
+        (local_queue_head_ == 0) ? max_local_tasks_ - 1 : local_queue_head_ - 1;
+
+    if (next_head == local_queue_tail_) {
+      return false;
+    }
+
+    local_queue_[next_head] = h;
+    local_queue_head_ = next_head;
     return true;
   }
 
@@ -189,27 +204,26 @@ class runtime {
   static inline thread_local runtime *current_runtime_ = nullptr;
 
   template <typename T> JoinHandle<T> _spawn(task<T> task) {
-    context_guard guard(this);
-
     if (!task)
       return JoinHandle<T>{};
 
-    auto scope = std::make_shared<cancel_scope>();
-    auto [tx, rx] = sync::make_oneshot<detail::root_outcome<T>>();
+    auto wrapper = [](coasio::task<T> t) -> detail::root_task<T> {
+      if constexpr (std::is_void_v<T>) {
+        co_await std::move(t);
+      } else {
+        co_return co_await std::move(t);
+      }
+    }(std::move(task));
+    context_guard guard(this);
 
-    task.set_owning_scope(scope);
-    task.handle().promise().result_sender_ = std::move(tx);
-    task.handle().promise().owner_rt_ = this;
+    auto handle = wrapper.release();
+    handle.promise().owner_rt_ = this;
+    handle.promise().state_.store(detail::root_task_state::JOIN_HANDLE_ALIVE);
 
-    auto handle = task.detach();
-    register_root(
-        handle.promise()
-            .get_root_node()); // TODO: investigate why: cannot convert argument
-                               // 1 from '_CoroPromise' to
-                               // 'coasio::detail::root_node *'
+    register_root(handle.promise().get_root_node());
     schedule(handle);
 
-    return JoinHandle<T>{this, std::move(scope), std::move(rx)};
+    return JoinHandle<T>{handle};
   }
 
   template <typename T> T _block_on(task<T> t) {
@@ -362,18 +376,22 @@ public:
     put_task_in_queue(h);
   }
 
-  void schedule_in(worker *w, std::coroutine_handle<> h) {
+  void schedule_in(worker *w, const std::coroutine_handle<> h,
+                   const bool yielding = false) {
     if (!h) {
       return;
     }
-    if (w->try_push_local_task(h)) {
+
+    if (w && (yielding ? w->try_push_front_local_task(h)
+                       : w->try_push_local_task(h))) {
       w->unpark();
-    } else {
-      schedule(h);
+      return;
     }
+
+    schedule(h);
   }
 
-  void unregister_root(detail::root_node *n) {
+  void unregister_root(const detail::root_node *n) {
     std::lock_guard lock(roots_mutex_);
     if (n->prev_)
       n->prev_->next_ = n->next_;
@@ -438,8 +456,9 @@ inline void runtime_schedule(runtime *rt, const std::coroutine_handle<> h) {
 }
 
 inline void runtime_schedule_in(runtime *rt, worker *w,
-                                const std::coroutine_handle<> h) {
-  rt->schedule_in(w, h);
+                                const std::coroutine_handle<> h,
+                                const bool yielding) {
+  rt->schedule_in(w, h, yielding);
 }
 
 inline void runtime_unregister_root(runtime *rt, root_node *n) {
@@ -447,38 +466,190 @@ inline void runtime_unregister_root(runtime *rt, root_node *n) {
 }
 } // namespace detail
 
+///
+/// @par Thread safety
+/// A JoinHandle object must not be used concurrently. Calling abort(),
+/// cancelled(), done(), join(), or moving/destroying the same handle from
+/// different threads or tasks without synchronization is a data race,
+/// because join() moves the handle out.
+/// The spawned task itself may run on any worker thread; abort() is safe
+/// from any thread as long as it is the only one using this handle.
 template <typename T> class JoinHandle {
 public:
   JoinHandle() = default;
-  JoinHandle(runtime *rt, std::shared_ptr<cancel_scope> scope,
-             sync::oneshot::receiver<detail::root_outcome<T>> rx)
-      : rt_(rt), scope_(std::move(scope)), rx_(std::move(rx)) {}
+  explicit JoinHandle(
+      std::coroutine_handle<typename detail::root_task<T>::promise_type> handle)
+      : handle_(handle) {}
+
+  ~JoinHandle() {
+    if (!handle_) {
+      return;
+    }
+
+    const auto prev = handle_.promise().state_.fetch_and(
+        ~detail::root_task_state::JOIN_HANDLE_ALIVE, std::memory_order_acq_rel);
+    if (prev & detail::root_task_state::COMPLETED) {
+      handle_.destroy();
+    }
+  }
+
+  JoinHandle(const JoinHandle &) = delete;
+  JoinHandle &operator=(const JoinHandle &) = delete;
+
+  JoinHandle(JoinHandle &&o) noexcept
+      : handle_(std::exchange(o.handle_, nullptr)) {}
+  JoinHandle &operator=(JoinHandle &&o) noexcept {
+    if (this != &o) {
+      if (handle_) {
+        const auto prev = handle_.promise().state_.fetch_and(
+            ~detail::root_task_state::JOIN_HANDLE_ALIVE,
+            std::memory_order_acq_rel);
+        if (prev & detail::root_task_state::COMPLETED) {
+          handle_.destroy();
+        }
+      }
+      handle_ = std::exchange(o.handle_, nullptr);
+    }
+    return *this;
+  }
 
   void abort() const {
-    if (scope_)
-      scope_->cancel();
+    if (!handle_) {
+      return;
+    }
+    const auto state = handle_.promise().state_.load(std::memory_order_acquire);
+    if (state & detail::root_task_state::COMPLETED) {
+      return;
+    }
+    handle_.promise().scope_.cancel();
   }
 
   [[nodiscard]] bool cancelled() const noexcept {
-    return detail::already_cancelled(scope_);
+    return handle_ && detail::already_cancelled(&handle_.promise().scope_);
   }
 
-  task<std::expected<T, std::error_code>> join() {
-    auto r = co_await detail::uncancellable(std::move(rx_));
-    if (!r)
-      co_return std::unexpected(r.error());
-    if (r->exception)
-      std::rethrow_exception(r->exception);
-    if constexpr (std::is_void_v<T>)
-      co_return std::expected<void, std::error_code>{};
-    else
-      co_return std::move(*r->value);
+  [[nodiscard]] bool done() const noexcept {
+    return !handle_ ||
+           (handle_.promise().state_.load(std::memory_order_acquire) &
+            detail::root_task_state::COMPLETED) != 0;
+  }
+
+  [[nodiscard]] explicit operator bool() const noexcept {
+    return handle_ != nullptr;
+  }
+
+  /// @brief Waits for the child task to finish and returns its result.
+  ///
+  /// Cancelling the waiter requests cancellation of the child.
+  /// join() still waits for the child to finish and returns its outcome,
+  /// which may be a normal value if the child didn't stop early.
+  ///
+  /// @throws std::logic_error if the handle is empty
+  [[nodiscard("join must be awaited")]] auto join() {
+    struct join_awaiter {
+    private:
+      cancel_scope *scope_{nullptr};
+      cancel_guard guard_;
+
+    public:
+      std::coroutine_handle<typename detail::root_task<T>::promise_type>
+          handle_;
+
+      explicit join_awaiter(
+          std::coroutine_handle<typename detail::root_task<T>::promise_type>
+              h) noexcept
+          : handle_(h) {}
+
+      ~join_awaiter() {
+        if (handle_) {
+          const auto prev = handle_.promise().state_.fetch_and(
+              ~detail::root_task_state::JOIN_HANDLE_ALIVE,
+              std::memory_order_acq_rel);
+          if (prev & detail::root_task_state::COMPLETED) {
+            handle_.destroy();
+          }
+        }
+      }
+
+      join_awaiter(const join_awaiter &) = delete;
+      join_awaiter &operator=(const join_awaiter &) = delete;
+
+      join_awaiter(join_awaiter &&o) noexcept
+          : handle_(std::exchange(o.handle_, nullptr)) {}
+      join_awaiter &operator=(join_awaiter &&o) noexcept {
+        if (this != &o) {
+          if (handle_) {
+            const auto prev = handle_.promise().state_.fetch_and(
+                ~detail::root_task_state::JOIN_HANDLE_ALIVE,
+                std::memory_order_acq_rel);
+            if (prev & detail::root_task_state::COMPLETED) {
+              handle_.destroy();
+            }
+          }
+          handle_ = std::exchange(o.handle_, nullptr);
+        }
+        return *this;
+      }
+
+      /// See coasio::task::promise_type::await_transform(Awaitable &&a)
+      void set_cancel_scope(cancel_scope *scope) noexcept {
+        guard_.bind(scope_ = scope);
+      }
+
+      bool await_ready() {
+        if (!handle_) {
+          return true;
+        }
+        return (handle_.promise().state_.load(std::memory_order_acquire) &
+                detail::root_task_state::COMPLETED) != 0;
+      }
+
+      bool await_suspend(std::coroutine_handle<> h) noexcept {
+        auto r = guard_.arm([this] {
+          const auto state =
+              handle_.promise().state_.load(std::memory_order_acquire);
+          if (!(state & detail::root_task_state::COMPLETED)) {
+            handle_.promise().scope_.cancel();
+          }
+        });
+        if (r == cancel_guard::arm_result::already_cancelled) {
+          const auto state =
+              handle_.promise().state_.load(std::memory_order_acquire);
+          if (!(state & detail::root_task_state::COMPLETED)) {
+            handle_.promise().scope_.cancel();
+          }
+        }
+
+        handle_.promise().continuation_ = h;
+        handle_.promise().waiter_rt_ = detail::current_runtime();
+        handle_.promise().waiter_worker_ = detail::current_worker();
+        const uint32_t prev = handle_.promise().state_.fetch_or(
+            detail::root_task_state::WAITER_REGISTERED,
+            std::memory_order_acq_rel);
+        return !(prev & detail::root_task_state::COMPLETED);
+      }
+
+      T await_resume() {
+        if (!handle_) {
+          throw std::logic_error("JoinHandle::join() called on empty handle");
+        }
+        guard_.disarm();
+        if (handle_.promise().outcome_.exception) {
+          std::rethrow_exception(handle_.promise().outcome_.exception);
+        }
+        if constexpr (std::is_void_v<T>) {
+          return;
+        } else {
+          return std::move(*handle_.promise().outcome_.value);
+        }
+      }
+    };
+
+    return join_awaiter{std::exchange(handle_, nullptr)};
   }
 
 private:
-  runtime *rt_ = nullptr;
-  std::shared_ptr<cancel_scope> scope_;
-  sync::oneshot::receiver<detail::root_outcome<T>> rx_;
+  std::coroutine_handle<typename detail::root_task<T>::promise_type> handle_;
 };
 } // namespace coasio
 
