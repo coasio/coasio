@@ -466,6 +466,14 @@ inline void runtime_unregister_root(runtime *rt, root_node *n) {
 }
 } // namespace detail
 
+///
+/// @par Thread safety
+/// A JoinHandle object must not be used concurrently. Calling abort(),
+/// cancelled(), done(), join(), or moving/destroying the same handle from
+/// different threads or tasks without synchronization is a data race,
+/// because join() moves the handle out.
+/// The spawned task itself may run on any worker thread; abort() is safe
+/// from any thread as long as it is the only one using this handle.
 template <typename T> class JoinHandle {
 public:
   JoinHandle() = default;
@@ -526,17 +534,24 @@ public:
             detail::root_task_state::COMPLETED) != 0;
   }
 
-  [[nodiscard]] bool valid() const noexcept { return handle_ != nullptr; }
-  [[nodiscard]] explicit operator bool() const noexcept { return valid(); }
+  [[nodiscard]] explicit operator bool() const noexcept {
+    return handle_ != nullptr;
+  }
 
   /// @brief Waits for the child task to finish and returns its result.
   ///
-  /// Cancelling the waiter does not interrupt join() or cancel the child.
-  /// join() resumes only when the child finishes (For now).
+  /// Cancelling the waiter requests cancellation of the child.
+  /// join() still waits for the child to finish and returns its outcome,
+  /// which may be a normal value if the child didn't stop early.
   ///
-  /// @throws std::runtime_error if the handle is empty
-  auto join() {
+  /// @throws std::logic_error if the handle is empty
+  [[nodiscard("join must be awaited")]] auto join() {
     struct join_awaiter {
+    private:
+      cancel_scope *scope_{nullptr};
+      cancel_guard guard_;
+
+    public:
       std::coroutine_handle<typename detail::root_task<T>::promise_type>
           handle_;
 
@@ -559,7 +574,7 @@ public:
       join_awaiter(const join_awaiter &) = delete;
       join_awaiter &operator=(const join_awaiter &) = delete;
 
-      join_awaiter(join_awaiter &&o)
+      join_awaiter(join_awaiter &&o) noexcept
           : handle_(std::exchange(o.handle_, nullptr)) {}
       join_awaiter &operator=(join_awaiter &&o) noexcept {
         if (this != &o) {
@@ -576,9 +591,10 @@ public:
         return *this;
       }
 
-      // TODO: we need to do something about cancelation
-      // propagating it is the logical step I am thinking of rn
-      void set_cancel_scope(cancel_scope *) noexcept {}
+      /// See coasio::task::promise_type::await_transform(Awaitable &&a)
+      void set_cancel_scope(cancel_scope *scope) noexcept {
+        guard_.bind(scope_ = scope);
+      }
 
       bool await_ready() {
         if (!handle_) {
@@ -588,7 +604,22 @@ public:
                 detail::root_task_state::COMPLETED) != 0;
       }
 
-      bool await_suspend(std::coroutine_handle<> h) {
+      bool await_suspend(std::coroutine_handle<> h) noexcept {
+        auto r = guard_.arm([this] {
+          const auto state =
+              handle_.promise().state_.load(std::memory_order_acquire);
+          if (!(state & detail::root_task_state::COMPLETED)) {
+            handle_.promise().scope_.cancel();
+          }
+        });
+        if (r == cancel_guard::arm_result::already_cancelled) {
+          const auto state =
+              handle_.promise().state_.load(std::memory_order_acquire);
+          if (!(state & detail::root_task_state::COMPLETED)) {
+            handle_.promise().scope_.cancel();
+          }
+        }
+
         handle_.promise().continuation_ = h;
         handle_.promise().waiter_rt_ = detail::current_runtime();
         handle_.promise().waiter_worker_ = detail::current_worker();
@@ -598,10 +629,11 @@ public:
         return !(prev & detail::root_task_state::COMPLETED);
       }
 
-      T await_resume() const {
+      T await_resume() {
         if (!handle_) {
-          throw std::runtime_error("JoinHandle::join() called on empty handle");
+          throw std::logic_error("JoinHandle::join() called on empty handle");
         }
+        guard_.disarm();
         if (handle_.promise().outcome_.exception) {
           std::rethrow_exception(handle_.promise().outcome_.exception);
         }
