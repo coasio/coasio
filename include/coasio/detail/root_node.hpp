@@ -1,7 +1,7 @@
 #ifndef COASIO_DETAIL_ROOT_NODE_HPP
 #define COASIO_DETAIL_ROOT_NODE_HPP
 
-#include "cancel_scope.hpp"
+#include "coasio/cancel_scope.hpp"
 #include "fwd.hpp"
 
 namespace coasio {
