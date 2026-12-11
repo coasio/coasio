@@ -136,7 +136,7 @@ auto join_impl(std::index_sequence<Is...>, Aws &&...aws) -> task<Ret> {
   }
 
   for (auto &h : handles) {
-    auto _ = co_await h.join();
+    co_await h.join();
   }
   abort_guard.disarm();
 

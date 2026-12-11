@@ -21,7 +21,8 @@ asio::io_context &get_current_io_context() noexcept;
 
 void runtime_schedule(runtime *rt, std::coroutine_handle<> h);
 
-void runtime_schedule_in(runtime *rt, worker *w, std::coroutine_handle<> h);
+void runtime_schedule_in(runtime *rt, worker *w, std::coroutine_handle<> h,
+                         bool yielding = false);
 
 } // namespace detail
 } // namespace coasio

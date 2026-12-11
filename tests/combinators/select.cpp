@@ -83,9 +83,10 @@ TEST_CASE("select_parent_cancelled_drains_all_branches",
 
   std::this_thread::sleep_for(20ms);
   h.abort();
-  auto join_res = rt.block_on(h.join());
 
-  REQUIRE(join_res.has_value());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
+
   REQUIRE(cleaned_up_a.load(std::memory_order_acquire));
   REQUIRE(cleaned_up_b.load(std::memory_order_acquire));
 }
@@ -122,9 +123,9 @@ TEST_CASE("select_pre_cancelled_parent", "[combinators][select]") {
       }(&cleaned_up_a, &cleaned_up_b));
 
   h.abort();
-  auto join_res = rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
-  REQUIRE(join_res.has_value());
   REQUIRE(cleaned_up_a.load(std::memory_order_acquire));
   REQUIRE(cleaned_up_b.load(std::memory_order_acquire));
 }
@@ -165,10 +166,10 @@ TEST_CASE("select_winner_vs_parent_cancel_race",
 
     h.abort();
 
-    auto join_res = rt.block_on(h.join());
-    REQUIRE(join_res.has_value());
+    const int val = rt.block_on([](auto h_) -> coasio::task<int> {
+      co_return co_await h_.join();
+    }(std::move(h)));
 
-    int val = *join_res;
     REQUIRE((val == 42 || val == -2));
 
     REQUIRE_FALSE(branch_b_alive.load(std::memory_order_acquire));
@@ -259,9 +260,11 @@ TEST_CASE("timeout_distinguishes_deadline_from_parent_cancel",
 
     std::this_thread::sleep_for(10ms);
     h.abort();
-    auto join_res = rt.block_on(h.join());
 
-    REQUIRE(join_res.has_value());
+    rt.block_on([](auto h_) -> coasio::task<void> {
+      co_await h_.join();
+    }(std::move(h)));
+
     REQUIRE(user_task_cancelled.load(std::memory_order_acquire));
     REQUIRE(deadline_cancelled.load(std::memory_order_acquire));
   }
@@ -307,8 +310,8 @@ TEST_CASE("select_waits_for_non_cooperative_loser", "[combinators][select]") {
   auto send_res = gate_tx_ptr->send(999);
   REQUIRE(send_res.has_value());
 
-  auto join_res = rt.block_on(h.join());
-  REQUIRE(join_res.has_value());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
   REQUIRE(select_returned.load(std::memory_order_acquire));
   REQUIRE(branch_b_finished.load(std::memory_order_acquire));

@@ -32,7 +32,9 @@ TEST_CASE("spawn runs on a worker thread, not the calling thread",
         co_return;
       }(&worker_id));
 
-  rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
+
   REQUIRE(worker_id.load() != std::thread::id{});
   REQUIRE(worker_id.load() != main_id);
 }
@@ -50,8 +52,12 @@ TEST_CASE("multiple spawned tasks all complete", "[runtime]") {
     }(&count)));
   }
 
-  for (auto &h : handles)
-    rt.block_on(h.join());
+  rt.block_on(
+      [](std::vector<coasio::JoinHandle<void>> &hs) -> coasio::task<void> {
+        for (auto &h : hs)
+          co_await h.join();
+      }(handles));
+
   REQUIRE(count.load() == N);
 }
 
@@ -60,9 +66,12 @@ TEST_CASE("multiple spawned tasks all complete", "[runtime]") {
 TEST_CASE("join returns the task's return value", "[runtime]") {
   coasio::runtime rt{};
   auto h = rt.spawn([]() -> coasio::task<int> { co_return 7; }());
-  auto r = rt.block_on(h.join());
-  REQUIRE(r.has_value());
-  REQUIRE(*r == 7);
+
+  const int r = rt.block_on([](auto h_) -> coasio::task<int> {
+    co_return co_await h_.join();
+  }(std::move(h)));
+
+  REQUIRE(r == 7);
 }
 
 TEST_CASE("abort causes long sleep to return early", "[runtime]") {
@@ -79,9 +88,11 @@ TEST_CASE("abort causes long sleep to return early", "[runtime]") {
 
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   h.abort();
-  auto r = rt.block_on(h.join());
 
-  REQUIRE(r.has_value());
+  rt.block_on([](auto h_) -> coasio::task<void> {
+    co_return co_await h_.join();
+  }(std::move(h)));
+
   REQUIRE(sleep_was_cancelled.load());
 }
 
@@ -101,9 +112,8 @@ TEST_CASE("aborting a task does not interrupt its pending join()",
               co_return;
             }(child_finished_ptr));
 
-        auto r = co_await child.join();
+        co_await child.join();
 
-        REQUIRE(r.has_value());
         REQUIRE(child_finished_ptr->load(std::memory_order_acquire));
         co_return;
       }(&child_finished));
@@ -112,9 +122,9 @@ TEST_CASE("aborting a task does not interrupt its pending join()",
 
   h.abort();
 
-  auto r = rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 
-  REQUIRE(r.has_value());
   REQUIRE(child_finished.load(std::memory_order_acquire));
 }
 
@@ -141,7 +151,8 @@ TEST_CASE("sleep cancelled by scope abort returns cancelled error",
     co_await coasio::time::sleep(std::chrono::milliseconds(5));
   }());
   h.abort();
-  rt.block_on(h.join());
+  rt.block_on(
+      [](auto h_) -> coasio::task<void> { co_await h_.join(); }(std::move(h)));
 }
 
 // Runtime lifetime

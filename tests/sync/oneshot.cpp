@@ -221,7 +221,9 @@ TEST_CASE("stress: send-receive race regression", "[sync][oneshot][stress]") {
       co_return;
     }(std::move(rx)));
 
-    rt.block_on(sh.join());
-    rt.block_on(rh.join());
+    rt.block_on([](auto rh_, auto sh_) -> coasio::task<void> {
+      co_await sh_.join();
+      co_await rh_.join();
+    }(std::move(rh), std::move(sh)));
   }
 }

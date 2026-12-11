@@ -5,11 +5,10 @@
 #include <coroutine>
 #include <exception>
 #include <expected>
-#include <optional>
 
 #include "coasio/cancel_scope.hpp"
 #include "coasio/detail/fwd.hpp"
-#include "coasio/detail/root_outcome.hpp"
+#include "coasio/detail/task_outcome.hpp"
 #include "coasio/error.hpp"
 #include "pool.hpp"
 
@@ -21,7 +20,7 @@ struct control_block final : control_block_base {
   runtime *rt;
   std::coroutine_handle<> h;
   std::atomic<bool> cancelled{false};
-  root_outcome<T> outcome;
+  task_outcome<T> outcome;
 
   control_block(F f, runtime *r, std::coroutine_handle<> handle)
       : fn(std::move(f)), rt(r), h(handle) {}

@@ -27,10 +27,8 @@ int _main() {
     bool ran = false;
 
     rt.spawn(basic_task(ran));
-    rt.block_on([]() -> coasio::task<void> {
-      co_await coasio::time::sleep(1s);
-      co_return;
-    }());
+    rt.block_on(
+        []() -> coasio::task<void> { co_await coasio::time::sleep(1s); }());
 
     assert(ran);
     std::cout << "[PASS] basic task\n";
@@ -41,10 +39,8 @@ int _main() {
     auto start = std::chrono::steady_clock::now();
 
     rt.spawn(delayed_task(ran));
-    rt.block_on([]() -> coasio::task<void> {
-      co_await coasio::time::sleep(1s);
-      co_return;
-    }());
+    rt.block_on(
+        []() -> coasio::task<void> { co_await coasio::time::sleep(1s); }());
 
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);
@@ -89,6 +85,5 @@ int main() {
       coasio::spawn(basic_task(b));
     }
     co_await coasio::time::sleep(2s);
-    co_return;
   });
 }

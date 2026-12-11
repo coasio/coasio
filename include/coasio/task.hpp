@@ -4,26 +4,19 @@
 #include <concepts>
 #include <coroutine>
 #include <exception>
-#include <optional>
 #include <utility>
 
 #include "coasio/cancel_scope.hpp"
-#include "coasio/detail/root_node.hpp"
-#include "coasio/detail/root_outcome.hpp"
+#include "coasio/detail/task_outcome.hpp"
 #include "coasio/detail/uncancellable.hpp"
-#include "coasio/sync/oneshot.hpp"
 
 namespace coasio {
 template <typename T> class task {
 public:
-  struct promise_type : detail::root_node {
-    std::optional<T> result_;
-    std::exception_ptr exception_;
-    sync::oneshot::sender<detail::root_outcome<T>> result_sender_;
+  struct promise_type {
+    detail::task_outcome<T> outcome_;
     std::coroutine_handle<> continuation_;
-    bool detached_ = false;
-
-    detail::root_node *get_root_node() { return this; }
+    cancel_scope *scope_;
 
     task get_return_object() {
       return task{std::coroutine_handle<promise_type>::from_promise(*this)};
@@ -38,20 +31,6 @@ public:
         std::coroutine_handle<>
         await_suspend(std::coroutine_handle<promise_type> h) noexcept {
           auto &p = h.promise();
-          if (p.detached_) {
-            detail::root_outcome<T> outcome;
-            if (p.exception_) {
-              outcome.exception = p.exception_;
-            } else {
-              outcome.value = std::move(p.result_);
-            }
-            // Not a problem if nobody's listening
-            auto _ = p.result_sender_.send(std::move(outcome));
-            if (p.owner_rt_)
-              runtime_unregister_root(p.owner_rt_, &p);
-            h.destroy();
-            return std::noop_coroutine();
-          }
           return (p.continuation_) ? p.continuation_ : std::noop_coroutine();
         }
 
@@ -64,13 +43,15 @@ public:
       requires std::constructible_from<T, U>
     void
     return_value(U &&value) noexcept(std::is_nothrow_constructible_v<T, U>) {
-      result_.emplace(std::forward<U>(value));
+      outcome_.value.emplace(std::forward<U>(value));
     }
-    void unhandled_exception() { exception_ = std::current_exception(); }
+    void unhandled_exception() {
+      outcome_.exception = std::current_exception();
+    }
 
     template <typename U> auto await_transform(task<U> &&child) {
       auto &cp = child.handle().promise();
-      cp.scope_raw_ = scope_raw_;
+      cp.scope_ = scope_;
       return std::move(child);
     }
 
@@ -82,8 +63,8 @@ public:
     template <typename Awaitable>
     decltype(auto) await_transform(Awaitable &&a) {
       // Leaves (timers, sockets, etc.)
-      if constexpr (requires { a.set_cancel_scope(scope_raw_); }) {
-        a.set_cancel_scope(scope_raw_);
+      if constexpr (requires { a.set_cancel_scope(scope_); }) {
+        a.set_cancel_scope(scope_);
       } else {
         static_assert(sizeof(Awaitable) == 0,
                       "This awaitable don't have set_cancel_scope");
@@ -113,9 +94,9 @@ public:
 
       T await_resume() {
         auto &p = handle_.promise();
-        if (p.exception_)
-          std::rethrow_exception(p.exception_);
-        return std::move(*p.result_);
+        if (p.outcome_.exception)
+          std::rethrow_exception(p.outcome_.exception);
+        return std::move(*p.outcome_.value);
       }
     };
     return awaiter{std::exchange(handle_, nullptr)};
@@ -144,22 +125,6 @@ public:
       handle_.destroy();
   }
 
-  [[nodiscard]] std::coroutine_handle<promise_type> release() noexcept {
-    return std::exchange(handle_, nullptr);
-  }
-
-  [[nodiscard]] std::coroutine_handle<promise_type> detach() noexcept {
-    auto h = release();
-    if (h)
-      h.promise().detached_ = true;
-    return h;
-  }
-
-  void set_owning_scope(std::shared_ptr<cancel_scope> owning_scope) {
-    handle_.promise().scope_raw_ = owning_scope.get();
-    handle_.promise().owning_scope_ = std::move(owning_scope);
-  }
-
   [[nodiscard]] std::coroutine_handle<promise_type> handle() const noexcept {
     return handle_;
   }
@@ -172,13 +137,10 @@ private:
 
 template <> class task<void> {
 public:
-  struct promise_type : detail::root_node {
-    std::exception_ptr exception_;
-    sync::oneshot::sender<detail::root_outcome<void>> result_sender_;
+  struct promise_type {
+    detail::task_outcome<void> outcome_;
     std::coroutine_handle<> continuation_;
-    bool detached_ = false;
-
-    detail::root_node *get_root_node() { return this; }
+    cancel_scope *scope_;
 
     task get_return_object() {
       return task{std::coroutine_handle<promise_type>::from_promise(*this)};
@@ -193,17 +155,6 @@ public:
         std::coroutine_handle<>
         await_suspend(std::coroutine_handle<promise_type> h) noexcept {
           auto &p = h.promise();
-          if (p.detached_) {
-            detail::root_outcome<void> outcome;
-            if (p.exception_) {
-              outcome.exception = p.exception_;
-            }
-            auto _ = p.result_sender_.send(std::move(outcome));
-            if (p.owner_rt_)
-              runtime_unregister_root(p.owner_rt_, &p);
-            h.destroy();
-            return std::noop_coroutine();
-          }
           return (p.continuation_) ? p.continuation_ : std::noop_coroutine();
         }
 
@@ -214,11 +165,13 @@ public:
 
     void return_void() {}
 
-    void unhandled_exception() { exception_ = std::current_exception(); }
+    void unhandled_exception() {
+      outcome_.exception = std::current_exception();
+    }
 
     template <typename U> auto await_transform(task<U> &&child) {
       auto &cp = child.handle().promise();
-      cp.scope_raw_ = scope_raw_;
+      cp.scope_ = scope_;
       return std::move(child);
     }
 
@@ -230,8 +183,8 @@ public:
     template <typename Awaitable>
     decltype(auto) await_transform(Awaitable &&a) {
       // Leaves (timers, sockets, etc.)
-      if constexpr (requires { a.set_cancel_scope(scope_raw_); }) {
-        a.set_cancel_scope(scope_raw_);
+      if constexpr (requires { a.set_cancel_scope(scope_); }) {
+        a.set_cancel_scope(scope_);
       } else {
         // TODO: To be replaced with a proper error mechanism that only triggers
         // in library tests
@@ -263,8 +216,8 @@ public:
 
       void await_resume() const {
         auto &p = handle_.promise();
-        if (p.exception_)
-          std::rethrow_exception(p.exception_);
+        if (p.outcome_.exception)
+          std::rethrow_exception(p.outcome_.exception);
       }
     };
     return awaiter{std::exchange(handle_, nullptr)};
@@ -291,22 +244,6 @@ public:
   ~task() {
     if (handle_)
       handle_.destroy();
-  }
-
-  [[nodiscard]] std::coroutine_handle<promise_type> release() noexcept {
-    return std::exchange(handle_, nullptr);
-  }
-
-  [[nodiscard]] std::coroutine_handle<promise_type> detach() noexcept {
-    auto h = release();
-    if (h)
-      h.promise().detached_ = true;
-    return h;
-  }
-
-  void set_owning_scope(std::shared_ptr<cancel_scope> owning_scope) {
-    handle_.promise().scope_raw_ = owning_scope.get();
-    handle_.promise().owning_scope_ = std::move(owning_scope);
   }
 
   [[nodiscard]] std::coroutine_handle<promise_type> handle() const noexcept {
