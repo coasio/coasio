@@ -46,19 +46,39 @@ TEST_CASE("multiple spawned tasks all complete", "[runtime]") {
 
   std::vector<coasio::JoinHandle<void>> handles;
   for (int i = 0; i < N; ++i) {
-    handles.push_back(rt.spawn([](std::atomic<int> *c) -> coasio::task<void> {
-      c->fetch_add(1, std::memory_order_relaxed);
+    handles.push_back(rt.spawn([&count] -> coasio::task<void> {
+      count.fetch_add(1, std::memory_order_relaxed);
       co_return;
-    }(&count)));
+    }));
   }
 
-  rt.block_on(
-      [](std::vector<coasio::JoinHandle<void>> &hs) -> coasio::task<void> {
-        for (auto &h : hs)
-          co_await h.join();
-      }(handles));
+  rt.block_on([&handles] -> coasio::task<void> {
+    for (auto &h : handles)
+      co_await h.join();
+  });
 
   REQUIRE(count.load() == N);
+}
+
+TEST_CASE("spawn keeps the callable's captures alive", "[runtime]") {
+  static std::atomic release{false};
+  release = false;
+
+  coasio::runtime rt{};
+  auto token = std::make_shared<int>(42);
+  const std::weak_ptr alive = token;
+
+  auto h = rt.spawn([token = std::move(token)]() -> coasio::task<void> {
+    release.wait(false);
+    co_return;
+  });
+
+  const bool kept = !alive.expired();
+  release = true;
+  release.notify_all();
+
+  rt.block_on([&h]() -> coasio::task<void> { co_await h.join(); });
+  REQUIRE(kept);
 }
 
 // JoinHandle

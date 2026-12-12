@@ -260,6 +260,12 @@ template <typename T> struct is_task : std::false_type {};
 template <typename T> struct is_task<task<T>> : std::true_type {};
 template <typename T>
 inline constexpr bool is_task_v = is_task<std::remove_cvref_t<T>>::value;
+
+template <typename> struct task_value;
+template <typename T> struct task_value<task<T>> {
+  using type = T;
+};
+template <typename T> using task_value_t = task_value<T>::type;
 } // namespace coasio
 
 #endif // !COASIO_TASK_HPP

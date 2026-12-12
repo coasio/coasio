@@ -203,6 +203,31 @@ class runtime {
 
   static inline thread_local runtime *current_runtime_ = nullptr;
 
+  template <typename T> JoinHandle<T> _launch(detail::root_task<T> &&wrapper) {
+    context_guard guard(this);
+    auto handle = wrapper.release();
+    handle.promise().owner_rt_ = this;
+    handle.promise().state_.store(detail::root_task_state::JOIN_HANDLE_ALIVE);
+    register_root(handle.promise().get_root_node());
+    schedule(handle);
+    return JoinHandle<T>{handle};
+  }
+
+  template <typename F> auto _spawn_callable(F fn) {
+    using Fn = std::decay_t<F>;
+    using T = task_value_t<std::invoke_result_t<Fn &>>;
+
+    auto wrapper = [](Fn f) -> detail::root_task<T> {
+      if constexpr (std::is_void_v<T>) {
+        co_await std::move(f)();
+      } else {
+        co_return co_await std::move(f)();
+      }
+    }(std::forward<F>(fn));
+
+    return _launch<T>(std::move(wrapper));
+  }
+
   template <typename T> JoinHandle<T> _spawn(task<T> task) {
     if (!task)
       return JoinHandle<T>{};
@@ -214,16 +239,8 @@ class runtime {
         co_return co_await std::move(t);
       }
     }(std::move(task));
-    context_guard guard(this);
 
-    auto handle = wrapper.release();
-    handle.promise().owner_rt_ = this;
-    handle.promise().state_.store(detail::root_task_state::JOIN_HANDLE_ALIVE);
-
-    register_root(handle.promise().get_root_node());
-    schedule(handle);
-
-    return JoinHandle<T>{handle};
+    return _launch<T>(std::move(wrapper));
   }
 
   template <typename T> T _block_on(task<T> t) {
@@ -331,7 +348,7 @@ public:
       return _spawn(std::forward<Arg>(arg));
     } else if constexpr (std::invocable<Arg> &&
                          is_task_v<std::invoke_result_t<Arg>>) {
-      return _spawn(std::invoke(std::forward<Arg>(arg)));
+      return _spawn_callable(std::forward<Arg>(arg));
     } else {
       static_assert(
           sizeof(Arg) == 0, // false
