@@ -108,11 +108,14 @@ coasio::runtime::runtime(const size_t io_worker_count, size_t worker_count,
     worker_count = 1;
 
   worker_threads_.reserve(worker_count);
+
   for (size_t i = 0; i < worker_count; ++i) {
-    auto i_worker = std::make_unique<worker>(this, i + 1);
-    worker *i_worker_ptr = i_worker.get();
-    worker_threads_.emplace_back([i_worker_ptr]() { i_worker_ptr->run(); },
-                                 std::move(i_worker));
+    worker_threads_.emplace_back(std::thread{},
+                                 std::make_unique<worker>(this, i + 1));
+  }
+
+  for (auto &[thread, w] : worker_threads_) {
+    thread = std::thread([ptr = w.get()] { ptr->run(); });
   }
 
   io_worker_threads_.reserve(io_worker_count);
